@@ -901,7 +901,6 @@ export function SettingsScreen() {
               ['RouteSweep (macOS)', 'https://github.com/aghamorad/routesweep'],
               ['MediaDock9 (macOS)', 'https://github.com/aghamorad/MediaDock9'],
               ['Jeopardy (Web, macOS, iOS & Android)', 'https://github.com/aghamorad/jeopardy-iranian-edition'],
-              ['RANT (macOS, Windows & Linux)', 'https://github.com/aghamorad/rant-game'],
               ['RaveBSD (macOS)', 'https://github.com/aghamorad/RaveBSD-Mac'],
             ].map(([name, url]) => (
               <a
