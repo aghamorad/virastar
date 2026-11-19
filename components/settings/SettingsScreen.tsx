@@ -896,12 +896,12 @@ export function SettingsScreen() {
           <div className="flex flex-wrap gap-2 text-xs">
             {[
               ['Housekeeper (macOS)', 'https://github.com/aghamorad/Housekeeper'],
-              ['Housekeeper Mini (Android/Quest)', 'https://github.com/aghamorad/Housekeeper-Mini'],
-              ['Bookbind', 'https://github.com/aghamorad/bookbind'],
-              ['RouteSweep', 'https://github.com/aghamorad/routesweep'],
-              ['MediaDock9', 'https://github.com/aghamorad/MediaDock9'],
-              ['Jeopardy — Iranian Edition', 'https://github.com/aghamorad/jeopardy-iranian-edition'],
-              ['RANT', 'https://github.com/aghamorad/rant-game'],
+              ['Housekeeper Mini (Android & Quest)', 'https://github.com/aghamorad/Housekeeper-Mini'],
+              ['Bookbind (macOS & Web)', 'https://github.com/aghamorad/bookbind'],
+              ['RouteSweep (macOS)', 'https://github.com/aghamorad/routesweep'],
+              ['MediaDock9 (macOS)', 'https://github.com/aghamorad/MediaDock9'],
+              ['Jeopardy (Web, macOS, iOS & Android)', 'https://github.com/aghamorad/jeopardy-iranian-edition'],
+              ['RANT (macOS, Windows & Linux)', 'https://github.com/aghamorad/rant-game'],
               ['RaveBSD (macOS)', 'https://github.com/aghamorad/RaveBSD-Mac'],
             ].map(([name, url]) => (
               <a
