@@ -890,6 +890,32 @@ export function SettingsScreen() {
             <span className="font-normal">ابزار نگارش، بازنویسی و پیرایش زبان فارسی</span>
           </div>
         </div>
+
+        <div className="v-card p-5 space-y-2.5">
+          <p className="text-sm font-bold text-ink">سایر برنامه‌های مراد (More Apps by Morad)</p>
+          <div className="flex flex-wrap gap-2 text-xs">
+            {[
+              ['Housekeeper (macOS)', 'https://github.com/aghamorad/Housekeeper'],
+              ['Housekeeper Mini (Android/Quest)', 'https://github.com/aghamorad/Housekeeper-Mini'],
+              ['Bookbind', 'https://github.com/aghamorad/bookbind'],
+              ['RouteSweep', 'https://github.com/aghamorad/routesweep'],
+              ['MediaDock9', 'https://github.com/aghamorad/MediaDock9'],
+              ['Jeopardy — Iranian Edition', 'https://github.com/aghamorad/jeopardy-iranian-edition'],
+              ['RANT', 'https://github.com/aghamorad/rant-game'],
+              ['RaveBSD (macOS)', 'https://github.com/aghamorad/RaveBSD-Mac'],
+            ].map(([name, url]) => (
+              <a
+                key={url}
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-lg border border-border bg-paper-deep px-3 py-1.5 font-medium text-ink hover:border-brand transition-colors"
+              >
+                {name}
+              </a>
+            ))}
+          </div>
+        </div>
       </section>
     </div>
   )
