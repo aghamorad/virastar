@@ -8,7 +8,7 @@ import { getMode } from '@/domain/modes'
 import { saveDraft } from '@/services/draft'
 import { Star } from '../Star'
 import { ModeGlyph } from '../editor/ModeGlyph'
-import { CopyGlyph, CheckGlyph } from '../Glyphs'
+import { CheckGlyph, CloseGlyph, CopyGlyph, EditGlyph } from '../Glyphs'
 
 function faDate(ts: number): string {
   try {
@@ -44,7 +44,7 @@ export function HistoryScreen() {
       setCopiedId(id)
       setTimeout(() => setCopiedId(null), 2000)
     } catch {
-      // Ignored
+      /* ignore */
     }
   }
 
@@ -59,54 +59,39 @@ export function HistoryScreen() {
 
   if (entries.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 text-center max-w-lg mx-auto">
-        <div className="v-card p-8 shadow-card w-full text-center relative">
-          <div className="sketch-tape" aria-hidden="true" />
-          <div className="w-14 h-14 rounded-[10px_5px_12px_6px] border border-border bg-highlight/60 flex items-center justify-center text-brand mx-auto mb-4 shadow-soft">
-            <Star size={28} />
-          </div>
-          <h1 className="text-2xl font-bold text-ink mb-2">دفترچهٔ نگارش خالی است</h1>
-          <p className="text-xs sm:text-sm font-normal leading-relaxed text-ink-soft mb-6">
-            هنوز متنی در این دفترچه ثبت نشده است. هر متنی را در میز ویرایش تحریر کنید، با دکمهٔ «ثبت در دفترچه» در اینجا ماندگار می‌شود.
-          </p>
-          <Link
-            href="/edit"
-            className="v-btn-primary text-sm inline-flex items-center gap-2"
-          >
-            <span>✒️ ورود به میز کار و آغاز نگارش</span>
-          </Link>
-        </div>
+      <div className="mx-auto flex max-w-md flex-col items-center justify-center py-16 text-center">
+        <span className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-highlight text-brand">
+          <Star size={26} />
+        </span>
+        <h1 className="text-xl font-extrabold text-ink">هنوز نوشته‌ای ذخیره نشده است</h1>
+        <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+          هر متنی را که در میز ویرایش ذخیره کنید، فقط روی همین دستگاه و کاملاً خصوصی نگه داشته می‌شود.
+        </p>
+        <Link href="/edit" className="v-btn-primary mt-6">
+          <EditGlyph size={16} />
+          <span>رفتن به میز ویرایش</span>
+        </Link>
       </div>
     )
   }
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto pb-12">
-      {/* Header */}
-      <header className="v-card p-6 flex flex-wrap items-center justify-between gap-4 relative">
-        <div className="sketch-tape" aria-hidden="true" />
+    <div className="mx-auto max-w-5xl space-y-6 pb-8">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2 mb-2">
-            <span className="sketch-blue-note text-xs">
-              ✎ بایگانی محلی دستگاه
-            </span>
-            <span className="sketch-highlight text-xs font-bold">
-              حفظ ۱۰۰٪ حریم شخصی
-            </span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">دفتر نگارش‌های من</h1>
-          <p className="mt-1 text-xs sm:text-sm text-ink-soft font-normal">
-            {entries.length.toLocaleString('fa-IR')} دست‌نوشتهٔ ثبت‌شده در حافظهٔ آفلاین مرورگر
+          <h1 className="text-2xl font-extrabold tracking-tight text-ink">نوشته‌های ذخیره‌شده</h1>
+          <p className="mt-0.5 text-xs text-ink-soft tabular-nums sm:text-sm">
+            {entries.length.toLocaleString('fa-IR')} دست‌نوشته در حافظهٔ محلی دستگاه
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           {confirming ? (
-            <div className="flex items-center gap-2 p-1.5 bg-paper rounded-[8px_4px_10px_4px] border border-border">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setConfirming(false)}
-                className="px-3 py-1 text-xs font-bold text-ink-soft hover:text-ink cursor-pointer"
+                className="v-btn-ghost min-h-[38px] px-3.5 text-xs"
               >
                 انصراف
               </button>
@@ -116,7 +101,7 @@ export function HistoryScreen() {
                   clear()
                   setConfirming(false)
                 }}
-                className="v-btn-primary px-3 py-1 text-xs font-bold"
+                className="v-btn-primary min-h-[38px] px-4 text-xs"
               >
                 تأیید پاک‌کردن همه
               </button>
@@ -125,7 +110,7 @@ export function HistoryScreen() {
             <button
               type="button"
               onClick={() => setConfirming(true)}
-              className="v-btn-ghost px-3 py-1.5 text-xs font-bold text-brand hover:border-brand"
+              className="v-btn-ghost min-h-[38px] px-3.5 text-xs text-brand"
             >
               پاک کردن همه
             </button>
@@ -133,50 +118,45 @@ export function HistoryScreen() {
         </div>
       </header>
 
-      {/* Search Filter */}
       {entries.length > 2 && (
         <div className="relative">
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="جست‌وجو در متن یا عنوان دست‌نوشته‌ها…"
-            className="v-field text-sm py-2.5 px-4"
+            placeholder="جست‌وجو در نوشته‌ها…"
+            className="v-field text-sm"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch('')}
-              className="absolute end-3 top-1/2 -translate-y-1/2 text-xs font-bold text-ink-soft hover:text-ink"
+              className="absolute end-3 top-1/2 -translate-y-1/2 p-1 text-ink-soft hover:text-ink cursor-pointer"
+              aria-label="پاک کردن جست‌وجو"
             >
-              ✕ پاک کردن
+              <CloseGlyph size={14} />
             </button>
           )}
         </div>
       )}
 
-      {/* Folios List */}
-      <ul className="space-y-4">
+      <ul className="space-y-3.5">
         {filtered.map((e) => {
           const mode = getMode(e.modeId)
           const words = countWords(e.output)
           const isCopied = copiedId === e.id
 
           return (
-            <li
-              key={e.id}
-              className="v-card p-5 hover:border-ink hover:rotate-[-0.3deg] transition-all flex flex-col justify-between"
-            >
-              {/* Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-3 pb-3 border-b border-border">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px_4px_10px_4px] bg-paper border border-border text-brand shadow-soft">
+            <li key={e.id} className="glass-inset space-y-3 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-highlight text-brand">
                     <ModeGlyph modeId={e.modeId} size={18} />
                   </span>
-                  <div>
-                    <h3 className="font-bold text-sm sm:text-base text-ink line-clamp-1">{e.title}</h3>
-                    <p className="text-xs text-ink-soft font-normal">
-                      لحن «{mode.label}» · {faDate(e.at)} · {words.toLocaleString('fa-IR')} واژه
+                  <div className="min-w-0">
+                    <h3 className="truncate text-sm font-bold text-ink sm:text-base">{e.title}</h3>
+                    <p className="text-xs text-ink-soft tabular-nums">
+                      لحن {mode.label} · {faDate(e.at)} · {words.toLocaleString('fa-IR')} واژه
                     </p>
                   </div>
                 </div>
@@ -184,8 +164,8 @@ export function HistoryScreen() {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => copyEntry(e.id, e.output)}
-                    className="v-btn-ghost text-xs px-2.5 py-1 font-bold flex items-center gap-1"
+                    onClick={() => void copyEntry(e.id, e.output)}
+                    className="v-btn-ghost min-h-[38px] px-3 text-xs"
                   >
                     {isCopied ? <CheckGlyph size={14} className="text-success" /> : <CopyGlyph size={14} />}
                     <span>{isCopied ? 'کپی شد' : 'کپی'}</span>
@@ -193,23 +173,22 @@ export function HistoryScreen() {
                   <button
                     type="button"
                     onClick={() => reopen(e)}
-                    className="v-btn-ghost text-xs px-3 py-1 font-bold bg-highlight/50 hover:bg-highlight"
+                    className="v-btn-primary min-h-[38px] px-3.5 text-xs"
                   >
-                    <span>✒️ ویرایش مجدد</span>
+                    ویرایش مجدد
                   </button>
                   <button
                     type="button"
                     onClick={() => remove(e.id)}
-                    className="v-btn-ghost text-xs px-2 py-1 text-brand hover:border-brand"
-                    title="حذف این نوشته"
+                    className="v-btn-ghost min-h-[38px] px-2.5 text-xs text-brand"
+                    aria-label="حذف این نوشته"
                   >
-                    ✕
+                    <CloseGlyph size={13} />
                   </button>
                 </div>
               </div>
 
-              {/* Text Snippet */}
-              <p className="text-xs sm:text-sm leading-relaxed text-ink/90 font-normal line-clamp-3 bg-paper p-3 rounded-[8px_4px_10px_4px] border border-border">
+              <p className="line-clamp-3 text-sm leading-relaxed text-ink-soft">
                 {e.output}
               </p>
             </li>

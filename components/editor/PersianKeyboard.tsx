@@ -1,11 +1,25 @@
 'use client'
 
 import { useState } from 'react'
-import { Star } from '../Star'
+import { MODES, getMode } from '@/domain/modes'
 import { useActiveTheme } from '@/hooks/useActiveTheme'
 import { playTactileSound } from '@/domain/audioFeedback'
+import { ModeGlyph } from './ModeGlyph'
+import {
+  CheckGlyph,
+  ChevronDownGlyph,
+  CloseGlyph,
+  EditGlyph,
+  MicGlyph,
+} from '../Glyphs'
 
 interface PersianKeyboardProps {
+  activeModeId: string
+  onSelectMode: (modeId: string) => void
+  onQuickEdit: () => void
+  onToggleDictation?: () => void
+  dictationListening?: boolean
+  busy?: boolean
   onInsert: (char: string) => void
   onBackspace: () => void
   onHalfSpace: () => void
@@ -20,65 +34,149 @@ const ROW_NUMS = ['۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹', '۰']
 const ROW_SYMBOLS = ['،', '؛', '؟', '!', '.', '«', '»', ':', '–', '٪']
 
 export function PersianKeyboard({
+  activeModeId,
+  onSelectMode,
+  onQuickEdit,
+  onToggleDictation,
+  dictationListening = false,
+  busy = false,
   onInsert,
   onBackspace,
   onHalfSpace,
   onNewLine,
   onClose,
 }: PersianKeyboardProps) {
-  const [mode, setMode] = useState<'alpha' | 'numeric'>('alpha')
+  const [view, setView] = useState<'alpha' | 'numeric' | 'styles'>('alpha')
   const activeTheme = useActiveTheme()
+  const activeMode = getMode(activeModeId)
 
   return (
-    <div className="mt-3 rounded-[12px_6px_14px_6px] border border-border bg-surface p-3 shadow-card select-none">
-      {/* Top utility row */}
-      <div className="mb-2.5 flex items-center justify-between border-b border-border/70 pb-2">
-        <div className="flex items-center gap-2">
-          <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
-            <Star size={13} className="text-brand" />
-            صفحه‌کلید دستی فارسی
-          </span>
-          <span className="rounded-[4px] bg-highlight/60 border border-border px-2 py-0.5 text-[11px] font-bold text-ink">
-            کلیدهای درشت و خوانا
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
+    <div className="glass-inset p-3 select-none space-y-2.5" dir="rtl">
+      {/* Top Smart Assistant Bar: Style Picker Box Toggle + Quick Edit + Mic + Close */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setMode(mode === 'alpha' ? 'numeric' : 'alpha')}
-            className="rounded-[6px_3px_8px_3px] border border-border bg-paper px-2.5 py-1 text-xs font-bold text-ink shadow-soft hover:bg-highlight hover:border-ink active:translate-y-[1px] transition-all cursor-pointer"
+            onClick={() => {
+              playTactileSound(activeTheme, 'special')
+              setView(view === 'styles' ? 'alpha' : 'styles')
+            }}
+            className={`v-chip min-h-[40px] px-3 text-xs ${view === 'styles' ? 'v-chip-active' : ''}`}
+            aria-expanded={view === 'styles'}
           >
-            {mode === 'alpha' ? '۱۲۳ (اعداد و علائم)' : 'الفبا'}
+            <ModeGlyph modeId={activeMode.id} size={14} />
+            <span>لحن: {activeMode.label}</span>
+            <ChevronDownGlyph size={12} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              playTactileSound(activeTheme, 'action')
+              onQuickEdit()
+            }}
+            disabled={busy}
+            className="v-btn-primary min-h-[40px] px-3.5 py-1.5 text-xs"
+          >
+            <EditGlyph size={13} />
+            <span>{busy ? 'در حال ویرایش…' : 'ویرایش متن'}</span>
+          </button>
+
+          {onToggleDictation && (
+            <button
+              type="button"
+              onClick={onToggleDictation}
+              className={`v-chip min-h-[40px] px-3 text-xs ${dictationListening ? 'v-chip-active' : ''}`}
+              aria-label="گفتار به متن"
+            >
+              <MicGlyph size={14} />
+              <span>{dictationListening ? 'توقف ضبط' : 'گفتار'}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              playTactileSound(activeTheme, 'tap')
+              setView(view === 'numeric' ? 'alpha' : 'numeric')
+            }}
+            className="v-chip min-h-[40px] px-3 text-xs"
+          >
+            {view === 'numeric' ? 'الفبا' : '۱۲۳'}
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-[6px_3px_8px_3px] border border-border bg-paper px-2.5 py-1 text-xs font-bold text-ink-soft shadow-soft hover:text-brand hover:border-brand active:translate-y-[1px] transition-all cursor-pointer"
-            title="بستن کیبورد مجازی"
+            className="v-chip min-h-[40px] px-2.5 text-xs"
+            aria-label="بستن صفحه‌کلید"
           >
-            بستن ✕
+            <CloseGlyph size={13} />
           </button>
         </div>
       </div>
 
-      {mode === 'alpha' ? (
-        <div className="space-y-1.5" dir="rtl">
-          {/* Row 1 */}
+      {/* Style Selection Screen / Box inside the Keyboard */}
+      {view === 'styles' ? (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <p className="text-xs font-bold text-ink">
+              لحن نوشتار خود را انتخاب کنید ({MODES.length.toLocaleString('fa-IR')} سبک)
+            </p>
+            <button
+              type="button"
+              onClick={() => setView('alpha')}
+              className="text-xs font-semibold text-brand hover:underline cursor-pointer"
+            >
+              بازگشت به کلیدها
+            </button>
+          </div>
+          <div className="grid max-h-[240px] grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
+            {MODES.map((m) => {
+              const selected = m.id === activeModeId
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    playTactileSound(activeTheme, 'special')
+                    onSelectMode(m.id)
+                    setView('alpha')
+                  }}
+                  className={`flex min-h-[52px] items-start justify-between gap-2 rounded-2xl border px-3 py-2 text-start transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-brand bg-highlight text-ink'
+                      : 'border-border bg-surface text-ink hover:border-brand/40'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                      <ModeGlyph modeId={m.id} size={14} className="shrink-0 text-brand" />
+                      <span className="truncate">{m.label}</span>
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] text-ink-soft">
+                      {m.tagline}
+                    </span>
+                  </div>
+                  {selected && <CheckGlyph size={14} className="mt-0.5 shrink-0 text-brand" />}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : view === 'alpha' ? (
+        <div className="space-y-1.5">
           <div className="flex justify-center gap-1">
             {ROW_1.map((ch) => (
               <KeyButton key={ch} label={ch} onClick={() => onInsert(ch)} />
             ))}
           </div>
-
-          {/* Row 2 */}
           <div className="flex justify-center gap-1 pr-2">
             {ROW_2.map((ch) => (
               <KeyButton key={ch} label={ch} onClick={() => onInsert(ch)} />
             ))}
           </div>
-
-          {/* Row 3 with Backspace */}
           <div className="flex justify-center gap-1">
             <button
               type="button"
@@ -86,8 +184,8 @@ export function PersianKeyboard({
                 playTactileSound(activeTheme, 'tap')
                 onBackspace()
               }}
-              className="flex min-h-[44px] flex-1 max-w-[56px] items-center justify-center rounded-[6px_3px_8px_3px] border border-border bg-brand/10 text-brand text-sm font-bold shadow-soft hover:bg-brand hover:text-white active:translate-y-[1px] transition-all cursor-pointer"
-              title="پاک کردن"
+              className="flex min-h-[44px] max-w-[56px] flex-1 items-center justify-center rounded-xl border border-border bg-highlight text-sm font-bold text-brand active:scale-95 transition-transform cursor-pointer"
+              aria-label="پاک کردن"
             >
               ⌫
             </button>
@@ -95,70 +193,61 @@ export function PersianKeyboard({
               <KeyButton key={ch} label={ch} onClick={() => onInsert(ch)} />
             ))}
           </div>
-
-          {/* Row 4: Space, ZWNJ, Punctuation, Newline */}
-          <div className="flex items-center justify-center gap-1 pt-1">
+          <div className="flex items-center justify-center gap-1.5 pt-0.5">
             <button
               type="button"
               onClick={() => {
                 playTactileSound(activeTheme, 'special')
                 onHalfSpace()
               }}
-              className="min-h-[44px] px-3.5 rounded-[6px_3px_8px_3px] border border-ink/40 bg-highlight text-ink text-xs font-bold shadow-soft hover:bg-highlight/80 hover:border-ink active:translate-y-[1px] transition-all cursor-pointer"
-              title="نیم‌فاصله استاندارد فارسی"
+              className="min-h-[44px] rounded-full border border-brand/30 bg-highlight px-3.5 text-xs font-bold text-brand active:scale-95 transition-transform cursor-pointer"
             >
-              [نیم‌فاصله]
+              نیم‌فاصله
             </button>
-
             <button
               type="button"
               onClick={() => {
                 playTactileSound(activeTheme, 'tap')
                 onInsert(' ')
               }}
-              className="min-h-[44px] flex-1 max-w-[220px] rounded-[6px_3px_8px_3px] border border-border bg-paper text-xs font-bold text-ink shadow-soft hover:border-ink hover:bg-paper-deep active:translate-y-[1px] transition-all cursor-pointer"
+              className="min-h-[44px] max-w-[220px] flex-1 rounded-full border border-border bg-surface text-xs font-semibold text-ink active:scale-95 transition-transform cursor-pointer"
             >
-              فاصله (Space)
+              فاصله
             </button>
-
             <button
               type="button"
               onClick={() => {
                 playTactileSound(activeTheme, 'tap')
                 onInsert('،')
               }}
-              className="min-h-[44px] w-10 rounded-[6px_3px_8px_3px] border border-border bg-paper text-sm font-bold text-ink shadow-soft hover:border-ink active:translate-y-[1px] transition-all cursor-pointer"
+              className="min-h-[44px] w-11 rounded-xl border border-border bg-surface text-base font-bold text-ink active:scale-95 transition-transform cursor-pointer"
             >
               ،
             </button>
-
             <button
               type="button"
               onClick={() => {
                 playTactileSound(activeTheme, 'tap')
                 onInsert('.')
               }}
-              className="min-h-[44px] w-10 rounded-[6px_3px_8px_3px] border border-border bg-paper text-sm font-bold text-ink shadow-soft hover:border-ink active:translate-y-[1px] transition-all cursor-pointer"
+              className="min-h-[44px] w-11 rounded-xl border border-border bg-surface text-base font-bold text-ink active:scale-95 transition-transform cursor-pointer"
             >
               .
             </button>
-
             <button
               type="button"
               onClick={() => {
                 playTactileSound(activeTheme, 'special')
                 onNewLine()
               }}
-              className="min-h-[44px] px-3.5 rounded-[6px_3px_8px_3px] border border-border bg-surface text-ink text-xs font-bold shadow-soft hover:border-ink hover:bg-highlight active:translate-y-[1px] transition-all cursor-pointer"
-              title="سطر جدید"
+              className="min-h-[44px] rounded-full border border-border bg-surface px-3.5 text-xs font-bold text-ink active:scale-95 transition-transform cursor-pointer"
             >
-              ↵ خط بعد
+              خط بعد
             </button>
           </div>
         </div>
       ) : (
-        /* Numbers & Symbols mode */
-        <div className="space-y-1.5" dir="rtl">
+        <div className="space-y-1.5">
           <div className="flex justify-center gap-1.5">
             {ROW_NUMS.map((n) => (
               <KeyButton key={n} label={n} onClick={() => onInsert(n)} />
@@ -169,14 +258,14 @@ export function PersianKeyboard({
               <KeyButton key={s} label={s} onClick={() => onInsert(s)} />
             ))}
           </div>
-          <div className="flex items-center justify-center gap-2 pt-1">
+          <div className="flex items-center justify-center gap-2 pt-0.5">
             <button
               type="button"
               onClick={() => {
                 playTactileSound(activeTheme, 'tap')
                 onInsert('«»')
               }}
-              className="min-h-[44px] px-4 rounded-[6px_3px_8px_3px] border border-border bg-paper text-sm font-bold text-ink shadow-soft hover:border-ink active:translate-y-[1px]"
+              className="min-h-[44px] rounded-full border border-border bg-surface px-4 text-xs font-bold text-ink cursor-pointer"
             >
               «گیومه»
             </button>
@@ -186,9 +275,9 @@ export function PersianKeyboard({
                 playTactileSound(activeTheme, 'special')
                 onHalfSpace()
               }}
-              className="min-h-[44px] px-4 rounded-[6px_3px_8px_3px] border border-ink/40 bg-highlight text-ink text-xs font-bold shadow-soft hover:border-ink active:translate-y-[1px]"
+              className="min-h-[44px] rounded-full border border-brand/30 bg-highlight px-4 text-xs font-bold text-brand cursor-pointer"
             >
-              [نیم‌فاصله]
+              نیم‌فاصله
             </button>
             <button
               type="button"
@@ -196,7 +285,7 @@ export function PersianKeyboard({
                 playTactileSound(activeTheme, 'tap')
                 onBackspace()
               }}
-              className="min-h-[44px] px-4 rounded-[6px_3px_8px_3px] border border-border bg-brand/10 text-brand text-sm font-bold shadow-soft hover:bg-brand hover:text-white active:translate-y-[1px]"
+              className="min-h-[44px] rounded-full border border-border bg-highlight px-4 text-xs font-bold text-brand cursor-pointer"
             >
               ⌫ پاک کردن
             </button>
@@ -216,7 +305,7 @@ function KeyButton({ label, onClick }: { label: string; onClick: () => void }) {
         playTactileSound(activeTheme, 'tap')
         onClick()
       }}
-      className="flex min-h-[44px] min-w-[28px] sm:min-w-[34px] flex-1 items-center justify-center rounded-[6px_3px_8px_3px] border border-border bg-paper text-base sm:text-lg font-bold text-ink shadow-soft hover:border-ink hover:bg-highlight/50 active:translate-y-[1px] transition-all cursor-pointer"
+      className="flex min-h-[44px] min-w-[26px] flex-1 items-center justify-center rounded-xl border border-border bg-surface text-base font-bold text-ink active:scale-95 transition-transform cursor-pointer sm:min-w-[34px] sm:text-lg"
     >
       {label}
     </button>

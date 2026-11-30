@@ -6,7 +6,15 @@ import { usePathname } from 'next/navigation'
 import { Star } from './Star'
 import { ThemeSwitcher } from './ThemeSwitcher'
 import { UpdateNotice } from './UpdateNotice'
-import { EditGlyph, HistoryGlyph, SettingsGlyph, StylesGlyph } from './Glyphs'
+import {
+  CloudGlyph,
+  CpuGlyph,
+  EditGlyph,
+  HistoryGlyph,
+  HomeGlyph,
+  SettingsGlyph,
+  StylesGlyph,
+} from './Glyphs'
 import { useSettings } from '@/hooks/useSettings'
 import { MODEL_OPTIONS, modelChoiceFromSettings } from '@/domain/engine'
 
@@ -17,6 +25,11 @@ const NAV = [
   { href: '/settings', label: 'تنظیمات', icon: SettingsGlyph },
 ]
 
+function isNavActive(pathname: string, href: string): boolean {
+  if (href === '/') return pathname === '/'
+  return pathname.startsWith(href)
+}
+
 export function ScreenShell({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const [settings] = useSettings()
@@ -24,116 +37,162 @@ export function ScreenShell({ children }: { children: ReactNode }) {
   const option = MODEL_OPTIONS.find((o) => o.id === currentChoice) ?? MODEL_OPTIONS[0]
 
   return (
-    <div className="flex min-h-dvh flex-col pb-24 md:pb-8 bg-paper text-ink transition-colors duration-150">
-      {/* Sketch Working Sheet Masthead */}
-      <header className="v-header border-b border-border bg-paper/90 backdrop-blur-sm sticky top-0 z-40">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/"
-              className="flex items-center gap-2 bg-surface text-ink px-3 py-1.5 border border-border rounded-[8px_4px_12px_5px] shadow-soft hover:bg-highlight hover:border-ink hover:rotate-[-1deg] transition-all cursor-pointer"
-              aria-label="ویراستار — خانه"
-            >
-              <span className="text-brand">
-                <Star size={18} />
-              </span>
-              <span className="text-xl font-black tracking-tight leading-none">
-                ویراستار
-              </span>
-            </Link>
+    <div className="min-h-dvh text-ink">
+      {/* Desktop: Hovering Multi-Sheet Liquid Glass (Separated Sidebar Rail + 14px Gap + Workspace Sheet) */}
+      <div className="mx-auto flex min-h-dvh w-full max-w-[1380px] flex-col gap-3.5 px-3 pb-28 pt-3 sm:px-4 lg:flex-row lg:items-start lg:gap-[14px] lg:p-4">
+        {/* Mobile Top Floating Glass Bar */}
+        <header className="glass-sheet flex items-center justify-between gap-2 px-3.5 py-2.5 lg:hidden">
+          <Link
+            href="/"
+            className="flex min-h-[44px] items-center gap-2 rounded-full px-2 text-ink"
+            aria-label="ویراستار — خانه"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand text-on-brand">
+              <Star size={17} />
+            </span>
+            <span className="text-lg font-extrabold tracking-tight">ویراستار</span>
+          </Link>
 
-            {/* Engine status note */}
+          <div className="flex items-center gap-2">
             <Link
               href="/settings"
-              className="v-gem-status hover:border-ink hover:bg-highlight transition-all hidden sm:inline-flex"
-              title="تغییر موتور هوش مصنوعی در تنظیمات"
+              className="v-chip min-h-[40px] max-w-[148px] px-3 text-xs"
+              title="تغییر موتور هوش مصنوعی"
             >
-              <span className="text-accent">{option.kind === 'local' || option.kind === 'rules' ? '✎' : option.id === 'custom-worker' ? '⚡' : '✨'}</span>
-              <span className="text-ink font-bold text-xs truncate max-w-[140px]">
-                {option.label}
-              </span>
+              {option.kind === 'online' ? (
+                <CloudGlyph size={14} className="shrink-0 text-brand" />
+              ) : (
+                <CpuGlyph size={14} className="shrink-0 text-accent" />
+              )}
+              <span className="truncate">{option.shortLabel}</span>
             </Link>
+            <ThemeSwitcher compact />
           </div>
+        </header>
 
-          <div className="flex items-center gap-2.5">
-            <nav className="hidden items-center gap-1.5 md:flex" aria-label="اصلی">
+        {/* Desktop Hovering Right Sidebar Glass Sheet (RTL Start) */}
+        <aside className="glass-sheet sticky top-4 hidden w-[264px] shrink-0 flex-col justify-between p-4 lg:flex lg:min-h-[calc(100dvh-2rem)]">
+          <div className="space-y-6">
+            {/* Brand Emblem */}
+            <Link
+              href="/"
+              className="flex items-center gap-3 rounded-2xl p-2 transition-colors hover:bg-highlight/50"
+              aria-label="ویراستار — خانه"
+            >
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-brand text-on-brand shadow-sm">
+                <Star size={20} />
+              </span>
+              <div className="min-w-0">
+                <span className="block text-xl font-black tracking-tight text-ink leading-tight">
+                  ویراستار
+                </span>
+                <span className="block text-xs text-ink-soft">
+                  بهتر بنویس، بهتر بگو
+                </span>
+              </div>
+            </Link>
+
+            {/* Primary Navigation */}
+            <nav className="space-y-1.5" aria-label="اصلی">
+              <Link
+                href="/"
+                prefetch={false}
+                aria-current={pathname === '/' ? 'page' : undefined}
+                className={`flex min-h-[44px] items-center gap-3 rounded-full px-4 py-2.5 text-sm font-semibold transition-colors ${
+                  pathname === '/'
+                    ? 'bg-brand text-on-brand font-bold'
+                    : 'text-ink-soft hover:bg-highlight/60 hover:text-ink'
+                }`}
+              >
+                <HomeGlyph size={18} className="shrink-0" />
+                <span>خانه</span>
+              </Link>
               {NAV.map((item) => {
-                const active =
-                  item.href === '/edit'
-                    ? pathname.startsWith('/edit')
-                    : pathname.startsWith(item.href)
+                const active = isNavActive(pathname, item.href)
+                const Icon = item.icon
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
                     prefetch={false}
                     aria-current={active ? 'page' : undefined}
-                    className={`px-3.5 py-1.5 text-sm font-bold border rounded-[7px_3px_10px_4px] transition-all cursor-pointer ${
+                    className={`flex min-h-[44px] items-center gap-3 rounded-full px-4 py-2.5 text-sm font-semibold transition-colors ${
                       active
-                        ? 'bg-highlight text-ink border-ink shadow-soft rotate-[-0.5deg] font-extrabold'
-                        : 'bg-surface text-ink-soft border-border hover:border-ink hover:text-ink hover:bg-paper-deep'
+                        ? 'bg-brand text-on-brand font-bold'
+                        : 'text-ink-soft hover:bg-highlight/60 hover:text-ink'
                     }`}
                   >
-                    {item.label}
+                    <Icon size={18} className="shrink-0" />
+                    <span>{item.label}</span>
                   </Link>
                 )
               })}
             </nav>
 
-            <ThemeSwitcher />
+            {/* Active Engine Status Pill */}
+            <div className="glass-inset space-y-2 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-ink-soft">موتور فعال</span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-highlight px-2.5 py-0.5 text-[11px] font-bold text-brand">
+                  {option.kind === 'online' ? 'ابری' : option.kind === 'local' ? 'آفلاین' : 'قواعد'}
+                </span>
+              </div>
+              <p className="truncate text-sm font-bold text-ink">{option.shortLabel}</p>
+              <Link
+                href="/settings"
+                className="inline-flex text-xs font-semibold text-brand hover:underline"
+              >
+                تغییر موتور، کلودفلر یا دیکته ←
+              </Link>
+            </div>
           </div>
+
+          {/* Sidebar Bottom: Theme Switcher + Subtle "Made by Morad" Credit */}
+          <div className="space-y-3 border-t border-border pt-4">
+            <ThemeSwitcher />
+            <div className="flex items-center justify-between px-1 text-[11px] text-ink-soft">
+              <span className="font-medium">Made by Morad</span>
+              <span>خصوصی · بدون حساب</span>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Hovering Workspace Glass Sheet (RTL End) */}
+        <div className="glass-sheet flex min-w-0 flex-1 flex-col overflow-x-clip lg:min-h-[calc(100dvh-2rem)]">
+          <UpdateNotice />
+          <main className="flex-1 px-4 py-5 sm:px-7 sm:py-7">{children}</main>
+          <footer className="flex items-center justify-between border-t border-border px-5 py-3.5 text-xs text-ink-soft lg:hidden">
+            <span className="font-medium">Made by Morad</span>
+            <span>ویراستار فارسی</span>
+          </footer>
         </div>
-      </header>
+      </div>
 
-      <UpdateNotice />
-
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 sm:px-6 pt-6">{children}</main>
-
-      {/* Sketch Footnote / Lightly Divided Footer */}
-      <footer className="hidden md:flex mx-auto w-full max-w-6xl items-center justify-between px-6 py-6 border-t border-border mt-16 bg-surface/60 rounded-[12px_6px_14px_6px] shadow-soft">
-        <div className="flex items-center gap-3">
-          <span className="bg-brand text-white px-2.5 py-0.5 text-xs font-bold rounded-[6px_3px_8px_4px] shadow-soft">
-            Made by Morad
-          </span>
-          <span className="text-xs text-ink-soft font-medium">
-            ویراستار · برگهٔ دستیار نگارش و بازنویسی زبان فارسی
-          </span>
-        </div>
-        <div className="flex items-center gap-2 text-xs font-bold text-accent">
-          <span className="bg-surface px-2.5 py-1 border border-border rounded-[6px_3px_8px_4px] shadow-soft">
-            ✎ ۱۰۰٪ حریم خصوصی در دستگاه
-          </span>
-          <span className="bg-highlight/80 text-ink px-2.5 py-1 border border-border rounded-[6px_3px_8px_4px] shadow-soft">
-            ✓ بدون نیاز به حساب کاربری
-          </span>
-        </div>
-      </footer>
-
-      {/* Mobile Bottom Dock */}
+      {/* Mobile Hovering Capsule Bottom Dock */}
       <nav
-        className="v-bottomnav fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border bg-paper/95 backdrop-blur-md p-1.5 md:hidden shadow-soft"
-        aria-label="اصلی"
+        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto max-w-md lg:hidden"
+        aria-label="ناوبری پایین"
       >
-        {NAV.map((item) => {
-          const active = item.href === '/edit' ? pathname.startsWith('/edit') : pathname.startsWith(item.href)
-          const Icon = item.icon
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              prefetch={false}
-              aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded-[8px_4px_10px_4px] text-xs font-bold transition-all ${
-                active
-                  ? 'bg-highlight text-ink border border-ink shadow-soft'
-                  : 'text-ink-soft hover:text-ink'
-              }`}
-            >
-              <Icon size={18} />
-              <span>{item.label}</span>
-            </Link>
-          )
-        })}
+        <div className="glass-dock grid grid-cols-4 gap-1 p-1.5">
+          {NAV.map((item) => {
+            const active = isNavActive(pathname, item.href)
+            const Icon = item.icon
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                prefetch={false}
+                aria-current={active ? 'page' : undefined}
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-bold transition-colors ${
+                  active ? 'bg-brand text-on-brand' : 'text-ink-soft'
+                }`}
+              >
+                <Icon size={17} />
+                <span>{item.label}</span>
+              </Link>
+            )
+          })}
+        </div>
       </nav>
     </div>
   )

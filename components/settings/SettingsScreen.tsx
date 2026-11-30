@@ -8,6 +8,7 @@ import {
   setAudioFeedbackEnabled,
 } from '@/domain/audioFeedback'
 import {
+  CLOUDFLARE_MODEL_PRESETS,
   HOSTED_ENDPOINT,
   MODEL_OPTIONS,
   modelChoiceFromSettings,
@@ -22,12 +23,37 @@ import {
   type LocalModelId,
   type ModelStatus,
 } from '@/domain/engines/browser'
+import {
+  OFFLINE_WHISPER_SIZE_MB,
+  downloadOfflineWhisper,
+  removeOfflineWhisper,
+  wasOfflineWhisperInstalled,
+  type DictationEngineId,
+} from '@/domain/engines/speech'
 import { useModelStatus } from '@/hooks/useModelStatus'
+import { useWhisperStatus } from '@/hooks/useWhisperStatus'
 import { useSettings } from '@/hooks/useSettings'
 import { applyTheme, useActiveTheme } from '@/hooks/useActiveTheme'
 import { useUpdate } from '@/hooks/useUpdate'
 import { APP_VERSION, DOWNLOAD, faVersion } from '@/domain/updates'
+import {
+  getNativeKeyboardStatus,
+  openNativeKeyboardSettings,
+  showAndroidKeyboardPicker,
+} from '@/services/nativeBridge'
 import { Star } from '../Star'
+import {
+  CheckGlyph,
+  CloudGlyph,
+  CpuGlyph,
+  DownloadGlyph,
+  ExternalLinkGlyph,
+  KeyboardGlyph,
+  MicGlyph,
+  PasteGlyph,
+  PhoneGlyph,
+  SpeakerGlyph,
+} from '../Glyphs'
 
 function faNum(n: number): string {
   return n.toLocaleString('fa-IR')
@@ -36,83 +62,138 @@ function faNum(n: number): string {
 export function SettingsScreen() {
   const active = useActiveTheme()
   const model = useModelStatus()
+  const whisper = useWhisperStatus()
   const { newer, checked } = useUpdate()
   const [settings, saveSettings] = useSettings()
   const option = MODEL_OPTIONS.find((o) => o.id === modelChoiceFromSettings(settings)) ?? MODEL_OPTIONS[0]
   const localId = option.localModel
 
+  const [audioEnabled, setAudioEnabled] = useState(false)
+  const [keyboardTab, setKeyboardTab] = useState<'android' | 'ios'>('android')
+  const [nativeKbd, setNativeKbd] = useState<{
+    platform: 'ios' | 'android' | 'web'
+    keyboardEnabled: boolean
+    keyboardSelected: boolean
+  }>({ platform: 'web', keyboardEnabled: false, keyboardSelected: false })
+
+  const [testStatus, setTestStatus] = useState<{
+    type: 'cloudflare' | 'gemini' | 'groq' | 'worker' | 'local'
+    state: 'testing' | 'success' | 'error'
+    message: string
+  } | null>(null)
+
   useEffect(() => {
     if (localId) restoreModel(localId)
   }, [localId])
 
-  function handleChoiceChange(value: string) {
-    saveSettings(settingsForModelChoice(value, settings))
-  }
-
-  const [audioEnabled, setAudioEnabled] = useState(false)
-  const [sandboxText, setSandboxText] = useState('بهار آمد و گلزار پر از نغمه شد.')
-  const [sandboxStyle, setSandboxStyle] = useState('rasmi')
-
   useEffect(() => {
     setAudioEnabled(isAudioFeedbackEnabled())
+    void getNativeKeyboardStatus().then((info) => {
+      setNativeKbd(info)
+      if (info.platform === 'ios') setKeyboardTab('ios')
+      if (info.platform === 'android') setKeyboardTab('android')
+    })
   }, [])
+
+  function handleChoiceChange(value: string) {
+    saveSettings(settingsForModelChoice(value, settings))
+    setTestStatus(null)
+  }
 
   function toggleAudio() {
     const next = !audioEnabled
     setAudioEnabled(next)
     setAudioFeedbackEnabled(next)
-    if (next) {
-      playTactileSound(active, 'special')
-    }
+    if (next) playTactileSound(active, 'special')
   }
-
-  const [testStatus, setTestStatus] = useState<{
-    type: 'gemini' | 'groq' | 'worker'
-    state: 'testing' | 'success' | 'error'
-    message: string
-  } | null>(null)
 
   async function pasteFromClipboard(onPaste: (text: string) => void) {
     try {
       const text = await navigator.clipboard.readText()
       if (text && text.trim()) onPaste(text.trim())
-    } catch (err) {
-      console.warn('Clipboard read error:', err)
+    } catch {
+      /* clipboard denied */
+    }
+  }
+
+  async function testCloudflareCredentials(accountId: string, apiToken: string) {
+    if (!accountId.trim() || !apiToken.trim()) return
+    setTestStatus({
+      type: 'cloudflare',
+      state: 'testing',
+      message: 'در حال آزمایش اتصال با کلید اختصاصی کلودفلر…',
+    })
+    try {
+      const res = await fetch(HOSTED_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CF-Account-Id': accountId.trim(),
+          'X-CF-Api-Token': apiToken.trim(),
+        },
+        body: JSON.stringify({
+          model: settings.cloudflareModel || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+          stream: false,
+          messages: [
+            { role: 'system', content: 'فقط بنویس: متصل شد.' },
+            { role: 'user', content: 'تست' },
+          ],
+        }),
+      })
+      if (res.ok) {
+        setTestStatus({
+          type: 'cloudflare',
+          state: 'success',
+          message: 'اتصال با حساب کلودفلر شما برقرار شد! ویرایش و دیکتهٔ فارسی با سهمیهٔ شخصی شما فعال است.',
+        })
+      } else {
+        setTestStatus({
+          type: 'cloudflare',
+          state: 'error',
+          message: `کلودفلر این کلید یا شناسهٔ حساب را نپذیرفت (کد ${faNum(res.status)}). لطفاً مطمئن شوید مجوز Workers AI روی توکن فعال باشد.`,
+        })
+      }
+    } catch {
+      setTestStatus({
+        type: 'cloudflare',
+        state: 'error',
+        message: 'اتصال به سرور ممکن نشد؛ اینترنت خود را بررسی کنید.',
+      })
     }
   }
 
   async function testGeminiKey(key: string) {
     if (!key.trim()) return
-    setTestStatus({ type: 'gemini', state: 'testing', message: 'در حال بررسی اعتبار کلید گوگل…' })
+    setTestStatus({ type: 'gemini', state: 'testing', message: 'در حال بررسی کلید گوگل جمینی…' })
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${key.trim()}`,
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key.trim())}`,
       )
       if (res.ok) {
         setTestStatus({
           type: 'gemini',
           state: 'success',
-          message: '✓ کلید گوگل معتبر است! روزانه تا ۱۵۰۰ ویرایش رایگان برای شما فعال است.',
+          message: 'کلید گوگل جمینی معتبر است و آمادهٔ ویرایش و تبدیل گفتار فارسی می‌باشد.',
         })
       } else {
         setTestStatus({
           type: 'gemini',
           state: 'error',
-          message: `خطای سرور گوگل (${res.status})؛ لطفاً کد کلید را مجدداً بررسی کنید.`,
+          message: `کلید گوگل پذیرفته نشد (کد ${faNum(res.status)}). لطفاً کد کلید را دوباره بررسی کنید.`,
         })
       }
     } catch {
       setTestStatus({
         type: 'gemini',
         state: 'error',
-        message: 'عدم دسترسی به سرور گوگل؛ لطفاً اتصال اینترنت خود را چک کنید.',
+        message: 'دسترسی به سرور گوگل برقرار نشد؛ اتصال اینترنت را بررسی کنید.',
       })
     }
   }
 
   async function testGroqKey(key: string) {
     if (!key.trim()) return
-    setTestStatus({ type: 'groq', state: 'testing', message: 'در حال بررسی کلید گروک…' })
+    setTestStatus({ type: 'groq', state: 'testing', message: 'در حال بررسی کلید Groq…' })
     try {
       const res = await fetch('https://api.groq.com/openai/v1/models', {
         headers: { Authorization: `Bearer ${key.trim()}` },
@@ -121,20 +202,20 @@ export function SettingsScreen() {
         setTestStatus({
           type: 'groq',
           state: 'success',
-          message: '✓ کلید Groq معتبر است! سرعت فوق‌سریع ۳۰۰ کلمه بر ثانیه فعال شد.',
+          message: 'کلید Groq معتبر است! ویرایش سریع و گفتار به متن Whisper فعال شد.',
         })
       } else {
         setTestStatus({
           type: 'groq',
           state: 'error',
-          message: `خطای گروک (${res.status})؛ لطفاً کد کلید را مجدداً بررسی کنید.`,
+          message: `کلید Groq پذیرفته نشد (کد ${faNum(res.status)}).`,
         })
       }
     } catch {
       setTestStatus({
         type: 'groq',
         state: 'error',
-        message: 'عدم دسترسی به سرور Groq؛ لطفاً اتصال اینترنت را چک کنید.',
+        message: 'دسترسی به سرور Groq ممکن نشد؛ اتصال اینترنت را بررسی کنید.',
       })
     }
   }
@@ -142,149 +223,294 @@ export function SettingsScreen() {
   async function testWorkerUrl(url: string) {
     const ep = url.trim().replace(/\/+$/, '')
     if (!ep) return
-    setTestStatus({ type: 'worker', state: 'testing', message: 'در حال ارسال درخواست آزمایشی به سرور…' })
+    setTestStatus({ type: 'worker', state: 'testing', message: 'در حال بررسی سرور اختصاصی کلودفلر…' })
     try {
-      const res = await fetch(ep, { method: 'OPTIONS' }).catch(() => null)
-      if (res && (res.ok || res.status === 204 || res.status === 405 || res.status === 200)) {
+      const res = await fetch(`${ep}/health`).catch(() => null)
+      if (res && res.ok) {
         setTestStatus({
           type: 'worker',
           state: 'success',
-          message: '✓ اتصال به سرور کلودفلر با موفقیت برقرار شد! سرور اختصاصی شما آماده است.',
+          message: 'سرور اختصاصی کلودفلر شما سالم و آمادهٔ ویرایش و گفتار به متن است.',
+        })
+        return
+      }
+      const opt = await fetch(ep, { method: 'OPTIONS' }).catch(() => null)
+      if (opt && opt.status < 500) {
+        setTestStatus({
+          type: 'worker',
+          state: 'success',
+          message: 'اتصال به سرور کلودفلر برقرار شد و آمادهٔ کار است.',
         })
       } else {
-        const postRes = await fetch(ep, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        }).catch(() => null)
-        if (postRes && postRes.status < 500) {
-          setTestStatus({
-            type: 'worker',
-            state: 'success',
-            message: '✓ سرور کلودفلر فعال و پاسخگو است! آماده ویرایش متون.',
-          })
-        } else {
-          setTestStatus({
-            type: 'worker',
-            state: 'error',
-            message: 'سرور در دسترس نبود یا آدرس وارد شده نادرست است.',
-          })
-        }
+        setTestStatus({
+          type: 'worker',
+          state: 'error',
+          message: 'پاسخی از این آدرس دریافت نشد؛ لطفاً نشانی سرور را بررسی کنید.',
+        })
       }
     } catch {
       setTestStatus({
         type: 'worker',
         state: 'error',
-        message: 'خطا در برقراری ارتباط با سرور؛ لطفاً آدرس را بررسی کنید.',
+        message: 'خطا در برقراری ارتباط با آدرس واردشده.',
       })
     }
   }
 
+  async function testLocalServer(endpoint: string) {
+    const ep = endpoint.trim().replace(/\/+$/, '')
+    if (!ep) return
+    setTestStatus({ type: 'local', state: 'testing', message: 'در حال بررسی سرور محلی روی دستگاه…' })
+    try {
+      const res = await fetch(`${ep}/models`)
+      if (res.ok) {
+        setTestStatus({
+          type: 'local',
+          state: 'success',
+          message: 'سرور محلی (oMLX / Ollama / LM Studio) در دسترس و آماده است.',
+        })
+      } else {
+        setTestStatus({
+          type: 'local',
+          state: 'error',
+          message: `سرور محلی پاسخ ${faNum(res.status)} داد.`,
+        })
+      }
+    } catch {
+      setTestStatus({
+        type: 'local',
+        state: 'error',
+        message: 'سرور محلی روی این پورت پاسخ نداد؛ مطمئن شوید برنامهٔ oMLX یا Ollama روشن باشد.',
+      })
+    }
+  }
+
+  const whisperInstalled = wasOfflineWhisperInstalled()
+
   return (
-    <div className="space-y-10 max-w-5xl mx-auto pb-12">
-      {/* Sketch Header Scrap */}
-      <header className="v-card p-6 sm:p-8 relative">
-        <div className="sketch-tape" aria-hidden="true" />
-        <div className="flex flex-wrap items-center gap-2 mb-3">
-          <span className="sketch-blue-note text-xs">
-            ✎ تنظیمات دفترچهٔ ویراستار
-          </span>
-          <span className="sketch-highlight text-xs font-bold">
-            پوسته‌ها و موتورهای هوشمند
-          </span>
-        </div>
-        <h1 className="text-2xl sm:text-3xl font-bold text-ink tracking-tight">
-          پیکربندی و تنظیمات
+    <div className="mx-auto max-w-4xl space-y-10 pb-10">
+      <header className="space-y-1.5 border-b border-border pb-5">
+        <h1 className="text-2xl font-extrabold tracking-tight text-ink sm:text-3xl">
+          تنظیمات ویراستار
         </h1>
-        <p className="mt-2 max-w-2xl text-xs sm:text-sm leading-relaxed text-ink-soft font-normal">
-          پوستهٔ دیداری ویراستار، اتصال به سرورهای ابری اختصاصی، کلیدهای رایگان، و دانلود مدل‌های ۱۰۰٪ آفلاین بدون نیاز به اینترنت.
+        <p className="max-w-2xl text-sm text-ink-soft">
+          انتخاب موتور کلودفلر یا کلید شخصی، تنظیمات گفتار به متن فارسی، راه‌اندازی کیبورد اندروید و آیفون، مدل‌های آفلاین و پوسته‌های شیشه‌ای.
         </p>
       </header>
 
-      {/* Engine Selection */}
+      {/* 1. AI Engine & Cloudflare Setup */}
       <section className="space-y-4">
-        <div className="flex items-center gap-2 border-b border-border/80 pb-2">
-          <span className="sketch-bracket text-base">[</span>
-          <h2 className="text-lg sm:text-xl font-bold text-ink">موتور و شیوهٔ ویرایش</h2>
-          <span className="sketch-bracket text-base">]</span>
+        <div className="flex items-center gap-2.5">
+          <CloudGlyph size={20} className="text-brand" />
+          <h2 className="text-lg font-extrabold text-ink">موتور هوش مصنوعی و کلودفلر</h2>
         </div>
 
-        <div className="v-card p-5 space-y-3">
-          <label htmlFor="model-choice" className="block text-sm font-bold text-ink">
-            مدل و شیوهٔ پردازش متن
-          </label>
-          <select
-            id="model-choice"
-            value={option.id}
-            onChange={(e) => handleChoiceChange(e.target.value)}
-            className="w-full rounded-[8px_4px_10px_4px] border border-border bg-paper px-4 py-2.5 text-sm font-bold text-ink outline-none cursor-pointer shadow-soft focus:border-ink"
-          >
-            {MODEL_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-          <p className="text-xs text-ink-soft leading-relaxed font-normal">{option.description}</p>
+        <div className="glass-inset space-y-4 p-5">
+          <div className="space-y-2">
+            <label htmlFor="model-choice" className="block text-sm font-bold text-ink">
+              شیوهٔ پردازش متن
+            </label>
+            <select
+              id="model-choice"
+              value={option.id}
+              onChange={(e) => handleChoiceChange(e.target.value)}
+              className="v-field cursor-pointer text-sm font-semibold"
+            >
+              {MODEL_OPTIONS.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs leading-relaxed text-ink-soft">{option.description}</p>
+          </div>
+
+          {/* Cloudflare Model Sub-Picker (for Hosted Cloudflare & BYO Cloudflare) */}
+          {(option.id === 'online-cloudflare' ||
+            option.id === 'byo-cloudflare' ||
+            option.id === 'custom-worker') && (
+            <div className="space-y-2 border-t border-border pt-4">
+              <label htmlFor="cf-model-choice" className="block text-xs font-bold text-ink">
+                مدل انتخابی روی Cloudflare Workers AI
+              </label>
+              <select
+                id="cf-model-choice"
+                value={settings.cloudflareModel || '@cf/meta/llama-3.3-70b-instruct-fp8-fast'}
+                onChange={(e) =>
+                  saveSettings({
+                    ...settings,
+                    cloudflareModel: e.target.value,
+                    model: e.target.value,
+                  })
+                }
+                className="v-field cursor-pointer text-sm font-semibold"
+              >
+                {CLOUDFLARE_MODEL_PRESETS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-ink-soft">
+                {CLOUDFLARE_MODEL_PRESETS.find(
+                  (m) => m.id === (settings.cloudflareModel || '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+                )?.note}
+              </p>
+            </div>
+          )}
         </div>
 
-        {option.id === 'online-gemini' && (
-          <div className="v-card p-4 bg-highlight/40 border border-ink/30 space-y-1">
-            <p className="font-bold text-sm text-ink flex items-center gap-1.5">
-              <span>✨</span> سرور ابری ویراستار (پیش‌فرض)
-            </p>
-            <p className="text-xs text-ink-soft leading-relaxed font-normal">
-              متن به صورت خودکار از طریق سرور اختصاصی ویراستار با مدل Google Gemini پردازش می‌شود؛ بدون نیاز به هیچ کلید یا تنظیمی.
-            </p>
-          </div>
-        )}
-
-        {option.id === 'online-qwen' && (
-          <div className="v-card p-4 bg-paper space-y-1">
-            <p className="font-bold text-sm text-ink flex items-center gap-1.5">
-              <span>⚡</span> قوِن آنلاین (Cloudflare Workers AI)
-            </p>
-            <p className="text-xs text-ink-soft leading-relaxed font-normal">
-              متن از طریق سرور جهانی Cloudflare و مدل Qwen 2.5 7B ویرایش می‌شود؛ نیازی به نصب یا کلید ندارد.
-            </p>
-          </div>
-        )}
-
-        {/* Custom Cloudflare Worker (1-Click Deploy) */}
-        {option.id === 'custom-worker' && (
-          <div className="v-card p-5 space-y-4 relative">
-            <div className="sketch-tape" aria-hidden="true" />
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-              <span className="font-bold text-ink text-sm sm:text-base">سرور اختصاصی Cloudflare شما (کاملاً رایگان)</span>
-              <span className="sketch-highlight text-xs font-bold">
-                بدون نیاز به کدنویسی (۱ کلیک)
+        {/* BYO Cloudflare Account ID + API Token (75-Year-Old Rule Guide) */}
+        {option.id === 'byo-cloudflare' && (
+          <div className="glass-inset space-y-4 border-brand/30 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-ink">
+                ورود کلید رایگان Cloudflare شما (مثل کارت کتابخانهٔ شخصی)
+              </h3>
+              <span className="rounded-full bg-highlight px-3 py-1 text-xs font-bold text-brand">
+                ۱۰٬۰۰۰ واحد رایگان در روز
               </span>
             </div>
 
-            <p className="text-xs text-ink-soft leading-relaxed font-normal">
-              با ساخت سرور ابری اختصاصی، شما یک شعبهٔ مستقل از ویراستار روی سرورهای جهانی Cloudflare خواهید داشت که نامحدود، پرسرعت و رایگان است و ظرفیت آن با هیچ کاربر دیگری به اشتراک گذاشته نمی‌شود.
+            <p className="text-xs leading-relaxed text-ink-soft">
+              حساب رایگان کلودفلر به هر کاربر سهمیهٔ روزانهٔ مستقل برای هوش مصنوعی (Gemma 4 / Llama 3.3 و تبدیل گفتار فارسی Whisper) می‌دهد. کلید شما فقط در حافظهٔ همین دستگاه نگه داشته می‌شود.
             </p>
 
+            <a
+              href="https://dash.cloudflare.com/profile/api-tokens"
+              target="_blank"
+              rel="noreferrer"
+              className="v-btn-primary w-full text-sm"
+            >
+              <ExternalLinkGlyph size={16} />
+              <span>۱. باز کردن صفحهٔ ساخت کلید رایگان کلودفلر</span>
+            </a>
+
+            <ol className="space-y-1.5 rounded-2xl bg-surface p-4 text-xs leading-relaxed text-ink-soft">
+              <li>
+                <strong className="text-ink">گام ۱:</strong> با ایمیل وارد حساب رایگان کلودفلر شوید و روی دکمهٔ <strong className="text-ink">Create Token</strong> بزنید.
+              </li>
+              <li>
+                <strong className="text-ink">گام ۲:</strong> از پایین صفحه <strong className="text-ink">Create Custom Token</strong> را بزنید، در بخش Permissions گزینهٔ <strong className="text-ink">Account → Workers AI → Read</strong> را انتخاب کنید و کلید ساخته‌شده را کپی کنید.
+              </li>
+              <li>
+                <strong className="text-ink">گام ۳:</strong> شناسهٔ حساب (<strong className="text-ink">Account ID</strong> — کد ۳۲ رقمی در نوار کناری داشبورد کلودفلر یا آدرس مرورگر) را هم کپی کنید.
+              </li>
+              <li>
+                <strong className="text-ink">گام ۴:</strong> هر دو را با دکمهٔ «چسباندن» در کادرهای زیر بگذارید و «آزمایش اتصال» را بزنید.
+              </li>
+            </ol>
+
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="cf-account-id" className="mb-1.5 block text-xs font-bold text-ink">
+                  شناسهٔ حساب کلودفلر (Account ID)
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="cf-account-id"
+                    type="text"
+                    dir="ltr"
+                    placeholder="e.g. 9f3c...a1b2"
+                    value={settings.cloudflareAccountId ?? ''}
+                    onChange={(e) => {
+                      saveSettings({ ...settings, cloudflareAccountId: e.target.value.trim() })
+                      setTestStatus(null)
+                    }}
+                    className="v-field flex-1 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void pasteFromClipboard((val) =>
+                        saveSettings({ ...settings, cloudflareAccountId: val }),
+                      )
+                    }
+                    className="v-btn-ghost px-4 text-xs whitespace-nowrap"
+                  >
+                    <PasteGlyph size={14} />
+                    <span>چسباندن</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="cf-api-token" className="mb-1.5 block text-xs font-bold text-ink">
+                  توکن Workers AI کلودفلر (API Token)
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="cf-api-token"
+                    type="password"
+                    dir="ltr"
+                    placeholder="کلید کپی‌شده از کلودفلر…"
+                    value={settings.cloudflareApiToken ?? ''}
+                    onChange={(e) => {
+                      saveSettings({ ...settings, cloudflareApiToken: e.target.value.trim() })
+                      setTestStatus(null)
+                    }}
+                    className="v-field flex-1 font-mono text-xs"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void pasteFromClipboard((val) => {
+                          saveSettings({ ...settings, cloudflareApiToken: val })
+                          if (settings.cloudflareAccountId) {
+                            void testCloudflareCredentials(settings.cloudflareAccountId, val)
+                          }
+                        })
+                      }
+                      className="v-btn-ghost px-4 text-xs whitespace-nowrap"
+                    >
+                      <PasteGlyph size={14} />
+                      <span>چسباندن</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!settings.cloudflareAccountId || !settings.cloudflareApiToken}
+                      onClick={() =>
+                        void testCloudflareCredentials(
+                          settings.cloudflareAccountId ?? '',
+                          settings.cloudflareApiToken ?? '',
+                        )
+                      }
+                      className="v-btn-primary px-4 text-xs whitespace-nowrap"
+                    >
+                      آزمایش اتصال
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {testStatus?.type === 'cloudflare' && <StatusBanner status={testStatus} />}
+            </div>
+          </div>
+        )}
+
+        {/* 1-Click Custom Cloudflare Worker */}
+        {option.id === 'custom-worker' && (
+          <div className="glass-inset space-y-4 p-5">
+            <h3 className="text-base font-bold text-ink">
+              سرور اختصاصی Cloudflare Worker شما (ساخت با ۱ کلیک)
+            </h3>
+            <p className="text-xs leading-relaxed text-ink-soft">
+              یک شعبهٔ شخصی و رایگان از سرور ویراستار روی حساب کلودفلر خودتان بسازید و نشانی آن را اینجا وارد کنید.
+            </p>
             <a
               href="https://deploy.workers.cloudflare.com/?url=https://github.com/aghamorad/virastar/tree/main/worker"
               target="_blank"
               rel="noreferrer"
-              className="v-btn-primary w-full text-xs sm:text-sm py-2.5 flex items-center justify-center gap-2"
+              className="v-btn-primary w-full text-sm"
             >
-              <Star size={15} />
-              <span>🌐 ۱. ساخت و راه‌اندازی سرور در Cloudflare (با ۱ کلیک)</span>
+              <ExternalLinkGlyph size={16} />
+              <span>ساخت خودکار سرور در Cloudflare</span>
             </a>
 
-            <div className="bg-paper p-3.5 rounded-[8px_4px_10px_4px] border border-border text-xs leading-relaxed text-ink-soft space-y-1.5 font-normal">
-              <p className="font-bold text-ink">مراحل ساده ساخت سرور (حتی برای افراد غیرفنی):</p>
-              <p>۱. روی دکمه بالا بزنید تا صفحه رسمی Cloudflare باز شود و با ایمیل یا حساب گوگل خود وارد شوید.</p>
-              <p>۲. در صفحه بازشده، روی دکمه آبی‌رنگ <strong>«Deploy»</strong> بزنید. کلودفلر ظرف ۲۰ ثانیه سرور رایگان شما را می‌سازد.</p>
-              <p>۳. آدرس سرور ساخته‌شده (مانند <code className="bg-surface px-1.5 py-0.5 rounded border border-border text-brand font-mono">https://virastar-edit.yourname.workers.dev</code>) را کپی کرده و در کادر زیر قرار دهید.</p>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label htmlFor="custom-worker-url" className="block text-xs font-bold text-ink">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor="custom-worker-url" className="text-xs font-bold text-ink">
                   آدرس سرور اختصاصی شما
                 </label>
                 {settings.endpoint !== HOSTED_ENDPOINT && (
@@ -294,26 +520,25 @@ export function SettingsScreen() {
                       saveSettings({ ...settings, endpoint: HOSTED_ENDPOINT })
                       setTestStatus(null)
                     }}
-                    className="text-xs text-brand underline hover:text-ink cursor-pointer font-bold"
+                    className="text-xs font-bold text-brand hover:underline cursor-pointer"
                   >
-                    بازنشانی به سرور پیش‌فرض ویراستار
+                    بازگشت به سرور پیش‌فرض
                   </button>
                 )}
               </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   id="custom-worker-url"
                   type="url"
+                  dir="ltr"
                   placeholder="https://virastar-edit.yourname.workers.dev"
                   value={settings.endpoint}
                   onChange={(e) => {
                     saveSettings({ ...settings, endpoint: e.target.value.trim() })
                     setTestStatus(null)
                   }}
-                  className="v-field font-mono text-xs flex-1"
+                  className="v-field flex-1 font-mono text-xs"
                 />
-
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -323,343 +548,460 @@ export function SettingsScreen() {
                         void testWorkerUrl(val)
                       })
                     }
-                    className="v-btn-ghost px-3 py-2 text-xs font-bold whitespace-nowrap"
-                    title="چسباندن آدرس کپی‌شده از حافظه"
+                    className="v-btn-ghost px-3.5 text-xs"
                   >
-                    📋 چسباندن
+                    <PasteGlyph size={14} />
+                    <span>چسباندن</span>
                   </button>
-
                   <button
                     type="button"
                     onClick={() => void testWorkerUrl(settings.endpoint)}
-                    className="v-btn-primary px-3 py-2 text-xs font-bold whitespace-nowrap"
+                    className="v-btn-primary px-4 text-xs"
                   >
-                    ⚡ آزمایش اتصال
+                    آزمایش
                   </button>
                 </div>
               </div>
-
-              {testStatus?.type === 'worker' && (
-                <div
-                  className={`mt-2.5 rounded-[6px_3px_8px_3px] p-2.5 text-xs font-bold border ${
-                    testStatus.state === 'success'
-                      ? 'bg-success/10 border-success/30 text-success'
-                      : testStatus.state === 'testing'
-                      ? 'bg-accent/10 border-accent/30 text-accent'
-                      : 'bg-brand/10 border-brand/30 text-brand'
-                  }`}
-                >
-                  {testStatus.message}
-                </div>
-              )}
+              {testStatus?.type === 'worker' && <StatusBanner status={testStatus} />}
             </div>
           </div>
         )}
 
-        {/* Direct Gemini API Key Guide & Input */}
-        {(option.id === 'direct-gemini' || settings.geminiApiKey) && (
-          <div className="v-card p-5 space-y-4 relative">
-            <div className="sketch-tape" aria-hidden="true" />
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-              <span className="font-bold text-ink text-sm sm:text-base">کلید رایگان Google Gemini API</span>
-              <span className="sketch-highlight text-xs font-bold">
-                ۱۵۰۰ درخواست رایگان در روز
-              </span>
-            </div>
-
-            <p className="text-xs text-ink-soft leading-relaxed font-normal">
-              گوگل برای هر حساب کاربری جیمیل، سهمیه روزانه ۱۵۰۰ ویرایش رایگان با بهترین کیفیت و هوش مصنوعی فارسی قرار داده است.
+        {/* Direct Gemini API Key */}
+        {option.id === 'direct-gemini' && (
+          <div className="glass-inset space-y-4 p-5">
+            <h3 className="text-base font-bold text-ink">کلید رایگان Google Gemini API</h3>
+            <p className="text-xs leading-relaxed text-ink-soft">
+              با کلید رایگان Google AI Studio می‌توانید روزانه تا ۱۵۰۰ ویرایش و تبدیل گفتار فارسی انجام دهید.
             </p>
-
             <a
               href="https://aistudio.google.com/app/apikey"
               target="_blank"
               rel="noreferrer"
-              className="v-btn-primary w-full text-xs sm:text-sm py-2.5 flex items-center justify-center gap-2"
+              className="v-btn-primary w-full text-sm"
             >
-              <Star size={15} />
-              <span>🌐 ۱. باز کردن صفحه دریافت کلید رایگان گوگل (۱ کلیک)</span>
+              <ExternalLinkGlyph size={16} />
+              <span>باز کردن صفحهٔ دریافت کلید گوگل</span>
             </a>
-
-            <div className="bg-paper p-3.5 rounded-[8px_4px_10px_4px] border border-border text-xs leading-relaxed text-ink-soft space-y-1.5 font-normal">
-              <p className="font-bold text-ink">مراحل دریافت کلید (کمتر از ۱ دقیقه):</p>
-              <p>۱. روی دکمه بالا بزنید تا سایت رسمی گوگل باز شود و با ایمیل خود وارد شوید.</p>
-              <p>۲. روی دکمه آبی‌رنگ <strong>«Create API key»</strong> بزنید و کد کلید را کپی کنید.</p>
-              <p>۳. به این صفحه بازگردید و روی دکمهٔ <strong>«چسباندن از حافظه»</strong> بزنید. تمام!</p>
-            </div>
-
-            <div>
-              <label htmlFor="gemini-key" className="block text-xs font-bold text-ink mb-1.5">
-                کد کلید API گوگل (Gemini API Key)
-              </label>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="gemini-key"
-                  type="password"
-                  placeholder="AIzaSy..."
-                  value={settings.geminiApiKey ?? ''}
-                  onChange={(e) => {
-                    saveSettings({ ...settings, geminiApiKey: e.target.value.trim() })
-                    setTestStatus(null)
-                  }}
-                  className="v-field font-mono text-xs flex-1"
-                />
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void pasteFromClipboard((val) => {
-                        saveSettings({ ...settings, geminiApiKey: val })
-                        void testGeminiKey(val)
-                      })
-                    }
-                    className="v-btn-ghost px-3 py-2 text-xs font-bold whitespace-nowrap"
-                    title="چسباندن کلید از حافظه"
-                  >
-                    📋 چسباندن
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void testGeminiKey(settings.geminiApiKey ?? '')}
-                    disabled={!settings.geminiApiKey}
-                    className="v-btn-primary px-3 py-2 text-xs font-bold whitespace-nowrap disabled:opacity-40"
-                  >
-                    ⚡ آزمایش کلید
-                  </button>
-                </div>
-              </div>
-
-              {testStatus?.type === 'gemini' && (
-                <div
-                  className={`mt-2.5 rounded-[6px_3px_8px_3px] p-2.5 text-xs font-bold border ${
-                    testStatus.state === 'success'
-                      ? 'bg-success/10 border-success/30 text-success'
-                      : testStatus.state === 'testing'
-                      ? 'bg-accent/10 border-accent/30 text-accent'
-                      : 'bg-brand/10 border-brand/30 text-brand'
-                  }`}
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="gemini-key"
+                type="password"
+                dir="ltr"
+                placeholder="AIzaSy..."
+                value={settings.geminiApiKey ?? ''}
+                onChange={(e) => {
+                  saveSettings({ ...settings, geminiApiKey: e.target.value.trim() })
+                  setTestStatus(null)
+                }}
+                className="v-field flex-1 font-mono text-xs"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void pasteFromClipboard((val) => {
+                      saveSettings({ ...settings, geminiApiKey: val })
+                      void testGeminiKey(val)
+                    })
+                  }
+                  className="v-btn-ghost px-3.5 text-xs"
                 >
-                  {testStatus.message}
-                </div>
-              )}
+                  <PasteGlyph size={14} />
+                  <span>چسباندن</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!settings.geminiApiKey}
+                  onClick={() => void testGeminiKey(settings.geminiApiKey ?? '')}
+                  className="v-btn-primary px-4 text-xs"
+                >
+                  آزمایش
+                </button>
+              </div>
             </div>
+            {testStatus?.type === 'gemini' && <StatusBanner status={testStatus} />}
           </div>
         )}
 
-        {/* Direct Groq API Key Guide & Input */}
-        {(option.id === 'direct-groq' || settings.groqApiKey) && (
-          <div className="v-card p-5 space-y-4 relative">
-            <div className="sketch-tape" aria-hidden="true" />
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-              <span className="font-bold text-ink text-sm sm:text-base">کلید رایگان Groq (فوق‌سریع)</span>
-              <span className="sketch-highlight text-xs font-bold">
-                مدل Qwen 2.5 32B (۳۰۰ کلمه بر ثانیه)
-              </span>
-            </div>
-
-            <p className="text-xs text-ink-soft leading-relaxed font-normal">
-              سرویس Groq سریع‌ترین پردازشگر ابری جهان است که مدل قدرتمند Qwen 2.5 را به رایگان و بدون تأخیر در اختیار شما می‌گذارد.
+        {/* Direct Groq API Key */}
+        {option.id === 'direct-groq' && (
+          <div className="glass-inset space-y-4 p-5">
+            <h3 className="text-base font-bold text-ink">کلید رایگان Groq (فوق‌سریع)</h3>
+            <p className="text-xs leading-relaxed text-ink-soft">
+              Groq مدل‌های Llama 3.3 70B و Whisper Large v3 Turbo را با سرعت بسیار بالا اجرا می‌کند.
             </p>
-
             <a
               href="https://console.groq.com/keys"
               target="_blank"
               rel="noreferrer"
-              className="v-btn-primary w-full text-xs sm:text-sm py-2.5 flex items-center justify-center gap-2"
+              className="v-btn-primary w-full text-sm"
             >
-              <Star size={15} />
-              <span>🌐 ۱. باز کردن صفحه دریافت کلید Groq (۱ کلیک)</span>
+              <ExternalLinkGlyph size={16} />
+              <span>دریافت کلید رایگان Groq</span>
             </a>
-
-            <div className="bg-paper p-3.5 rounded-[8px_4px_10px_4px] border border-border text-xs leading-relaxed text-ink-soft space-y-1.5 font-normal">
-              <p className="font-bold text-ink">مراحل دریافت کلید Groq:</p>
-              <p>۱. روی دکمه بالا بزنید تا وارد سایت Groq شوید.</p>
-              <p>۲. دکمه <strong>«Create API Key»</strong> را بزنید و کلید ساخته‌شده را کپی کنید.</p>
-              <p>۳. در این صفحه دکمهٔ <strong>«چسباندن از حافظه»</strong> را بزنید.</p>
-            </div>
-
-            <div>
-              <label htmlFor="groq-key" className="block text-xs font-bold text-ink mb-1.5">
-                کد کلید API گروک (Groq API Key)
-              </label>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="groq-key"
-                  type="password"
-                  placeholder="gsk_..."
-                  value={settings.groqApiKey ?? ''}
-                  onChange={(e) => {
-                    saveSettings({ ...settings, groqApiKey: e.target.value.trim() })
-                    setTestStatus(null)
-                  }}
-                  className="v-field font-mono text-xs flex-1"
-                />
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void pasteFromClipboard((val) => {
-                        saveSettings({ ...settings, groqApiKey: val })
-                        void testGroqKey(val)
-                      })
-                    }
-                    className="v-btn-ghost px-3 py-2 text-xs font-bold whitespace-nowrap"
-                    title="چسباندن کلید از حافظه"
-                  >
-                    📋 چسباندن
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void testGroqKey(settings.groqApiKey ?? '')}
-                    disabled={!settings.groqApiKey}
-                    className="v-btn-primary px-3 py-2 text-xs font-bold whitespace-nowrap disabled:opacity-40"
-                  >
-                    ⚡ آزمایش کلید
-                  </button>
-                </div>
-              </div>
-
-              {testStatus?.type === 'groq' && (
-                <div
-                  className={`mt-2.5 rounded-[6px_3px_8px_3px] p-2.5 text-xs font-bold border ${
-                    testStatus.state === 'success'
-                      ? 'bg-success/10 border-success/30 text-success'
-                      : testStatus.state === 'testing'
-                      ? 'bg-accent/10 border-accent/30 text-accent'
-                      : 'bg-brand/10 border-brand/30 text-brand'
-                  }`}
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="groq-key"
+                type="password"
+                dir="ltr"
+                placeholder="gsk_..."
+                value={settings.groqApiKey ?? ''}
+                onChange={(e) => {
+                  saveSettings({ ...settings, groqApiKey: e.target.value.trim() })
+                  setTestStatus(null)
+                }}
+                className="v-field flex-1 font-mono text-xs"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void pasteFromClipboard((val) => {
+                      saveSettings({ ...settings, groqApiKey: val })
+                      void testGroqKey(val)
+                    })
+                  }
+                  className="v-btn-ghost px-3.5 text-xs"
                 >
-                  {testStatus.message}
-                </div>
-              )}
+                  <PasteGlyph size={14} />
+                  <span>چسباندن</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!settings.groqApiKey}
+                  onClick={() => void testGroqKey(settings.groqApiKey ?? '')}
+                  className="v-btn-primary px-4 text-xs"
+                >
+                  آزمایش
+                </button>
+              </div>
             </div>
+            {testStatus?.type === 'groq' && <StatusBanner status={testStatus} />}
           </div>
         )}
 
-        {/* Local Ollama / Mac Guide & Input */}
+        {/* Local Mac / Desktop Server (oMLX / Ollama / LM Studio) */}
         {option.id === 'local-ollama' && (
-          <div className="v-card p-5 space-y-4">
-            <p className="font-bold text-ink text-sm sm:text-base">اتصال به مدل آفلاین روی مک (Ollama / LM Studio)</p>
-            <div className="bg-paper p-3.5 rounded-[8px_4px_10px_4px] border border-border text-xs leading-relaxed text-ink-soft space-y-1.5 font-normal">
-              <p className="font-bold text-ink">اجرای ساده در ترمینال مک:</p>
-              <code className="block bg-surface border border-border px-3 py-1.5 rounded text-ink font-mono font-bold text-xs select-all">
-                ollama run qwen2.5:1.5b
-              </code>
-              <p>به محض اجرای دستور فوق، ویراستار به صورت کاملاً آفلاین و با بیشترین سرعت به مدل متصل خواهد شد.</p>
+          <div className="glass-inset space-y-4 p-5">
+            <h3 className="text-base font-bold text-ink">
+              اتصال به مدل محلی روی مک یا کامپیوتر
+            </h3>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { label: 'oMLX (مک Apple Silicon)', ep: 'http://localhost:8000/v1', model: 'Qwen3.8-27B-4bit' },
+                { label: 'Ollama (gemma3:4b)', ep: 'http://localhost:11434/v1', model: 'gemma3:4b' },
+                { label: 'LM Studio', ep: 'http://localhost:1234/v1', model: 'gemma-3-4b-it' },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() =>
+                    saveSettings({
+                      ...settings,
+                      customEndpoint: preset.ep,
+                      customModel: preset.model,
+                    })
+                  }
+                  className="v-chip text-xs"
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label htmlFor="ollama-endpoint" className="block text-xs font-bold text-ink mb-1">
+                <label htmlFor="local-ep" className="mb-1 block text-xs font-bold text-ink">
                   آدرس سرور محلی
                 </label>
                 <input
-                  id="ollama-endpoint"
+                  id="local-ep"
                   type="text"
-                  value={settings.customEndpoint ?? 'http://localhost:11434/v1'}
+                  dir="ltr"
+                  value={settings.customEndpoint ?? 'http://localhost:8000/v1'}
                   onChange={(e) => saveSettings({ ...settings, customEndpoint: e.target.value.trim() })}
                   className="v-field font-mono text-xs"
                 />
               </div>
               <div>
-                <label htmlFor="ollama-model" className="block text-xs font-bold text-ink mb-1">
-                  نام مدل (Ollama Model Name)
+                <label htmlFor="local-model-name" className="mb-1 block text-xs font-bold text-ink">
+                  نام مدل
                 </label>
                 <input
-                  id="ollama-model"
+                  id="local-model-name"
                   type="text"
-                  value={settings.customModel ?? 'qwen2.5:1.5b'}
+                  dir="ltr"
+                  value={settings.customModel ?? 'Qwen3.8-27B-4bit'}
                   onChange={(e) => saveSettings({ ...settings, customModel: e.target.value.trim() })}
                   className="v-field font-mono text-xs"
                 />
               </div>
             </div>
-          </div>
-        )}
 
-        {option.kind === 'rules' && (
-          <div className="v-card p-4 bg-paper space-y-1">
-            <p className="font-bold text-sm text-ink">بدون هوش مصنوعی (فقط قواعد دستوری و املایی)</p>
-            <p className="text-xs text-ink-soft leading-relaxed font-normal">
-              ویرایش فقط با قواعد دستوری، اصلاح نیم‌فاصله‌ها و غلط‌های املایی فارسی انجام می‌شود؛ هیچ داده‌ای از دستگاه خارج نمی‌شود.
-            </p>
+            <button
+              type="button"
+              onClick={() => void testLocalServer(settings.customEndpoint ?? '')}
+              className="v-btn-primary text-xs"
+            >
+              آزمایش اتصال سرور محلی
+            </button>
+            {testStatus?.type === 'local' && <StatusBanner status={testStatus} />}
           </div>
         )}
       </section>
 
-      {/* Dedicated Offline Models Download Hub */}
+      {/* 2. Persian Dictation Settings */}
+      <section id="dictation" className="space-y-4 scroll-mt-6">
+        <div className="flex items-center gap-2.5">
+          <MicGlyph size={20} className="text-brand" />
+          <h2 className="text-lg font-extrabold text-ink">تنظیمات گفتار به متن فارسی (دیکته)</h2>
+        </div>
+
+        <div className="glass-inset space-y-5 p-5">
+          <div className="space-y-2">
+            <label htmlFor="dictation-engine" className="block text-sm font-bold text-ink">
+              مدل تشخیص گفتار فارسی
+            </label>
+            <select
+              id="dictation-engine"
+              value={settings.dictationEngine ?? 'whisper-cloud'}
+              onChange={(e) =>
+                saveSettings({
+                  ...settings,
+                  dictationEngine: e.target.value as DictationEngineId,
+                })
+              }
+              className="v-field cursor-pointer text-sm font-semibold"
+            >
+              <option value="whisper-cloud">
+                ویسپر ابری کلودفلر — Whisper Large v3 Turbo (پیشنهادی، بهترین دقت فارسی)
+              </option>
+              <option value="device">
+                گفتار زندهٔ دستگاه — آیفون، اندروید و مرورگر (نمایش هم‌زمان کلمه‌ها)
+              </option>
+              <option value="whisper-offline">
+                ویسپر آفلاین روی دستگاه — Whisper Small ({faNum(OFFLINE_WHISPER_SIZE_MB)} مگابایت، بدون اینترنت)
+              </option>
+              <option value="gemini-audio">
+                گوگل جمینی صوتی (عالی برای فارسی محاوره‌ای — با کلید جمینی یا سرور)
+              </option>
+              <option value="groq-whisper">
+                Groq Whisper Large v3 Turbo (بسیار سریع — با کلید Groq)
+              </option>
+            </select>
+            <p className="text-xs leading-relaxed text-ink-soft">
+              «ویسپر ابری کلودفلر» روی همهٔ گوشی‌ها و مرورگرها بدون نیاز به تنظیم کار می‌کند و فارسی محاوره‌ای و رسمی را بسیار دقیق می‌فهمد. اگر می‌خواهید بدون اینترنت دیکته بگویید، «ویسپر آفلاین» یا «گفتار زندهٔ دستگاه» را برگزینید.
+            </p>
+          </div>
+
+          {/* Offline Whisper Download Control */}
+          {(settings.dictationEngine === 'whisper-offline' || whisperInstalled) && (
+            <div className="space-y-2.5 rounded-2xl border border-border bg-surface p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-bold text-ink">
+                    مدل آفلاین گفتار فارسی (Whisper Small)
+                  </p>
+                  <p className="text-xs text-ink-soft">
+                    حدود {faNum(OFFLINE_WHISPER_SIZE_MB)} مگابایت یک‌بار در حافظهٔ دستگاه ذخیره می‌شود؛ پس از آن گفتار به متن بدون اینترنت کار می‌کند.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {whisperInstalled && (
+                    <button
+                      type="button"
+                      onClick={() => void removeOfflineWhisper()}
+                      className="v-btn-ghost min-h-[38px] px-3 text-xs text-brand"
+                    >
+                      حذف مدل
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={whisper.state === 'downloading'}
+                    onClick={() => void downloadOfflineWhisper()}
+                    className="v-btn-primary min-h-[38px] px-4 text-xs"
+                  >
+                    <DownloadGlyph size={14} />
+                    <span>
+                      {whisper.state === 'downloading'
+                        ? `در حال دانلود (${faNum(whisper.progress)}٪)`
+                        : whisperInstalled
+                        ? 'آمادهٔ استفاده'
+                        : 'دانلود مدل گفتار آفلاین'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {whisper.state === 'downloading' && (
+                <div className="h-2 overflow-hidden rounded-full bg-paper-deep">
+                  <div
+                    className="h-full bg-brand transition-[width] duration-200"
+                    style={{ width: `${whisper.progress}%` }}
+                  />
+                </div>
+              )}
+              {whisper.state === 'error' && whisper.error && (
+                <p className="text-xs text-brand">{whisper.error}</p>
+              )}
+            </div>
+          )}
+
+          {/* Language & Dictation Behavior Toggles */}
+          <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
+            <label className="flex min-h-[52px] items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 cursor-pointer">
+              <div className="min-w-0">
+                <span className="block text-xs font-bold text-ink">اصلاح خودکار نیم‌فاصله و نقطه‌گذاری</span>
+                <span className="block text-[11px] text-ink-soft">متن گفته‌شده بلافاصله مرتب و خوانا می‌شود</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.dictationAutoNormalize !== false}
+                onChange={(e) =>
+                  saveSettings({ ...settings, dictationAutoNormalize: e.target.checked })
+                }
+                className="h-5 w-5 shrink-0 accent-brand"
+              />
+            </label>
+
+            <label className="flex min-h-[52px] items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 cursor-pointer">
+              <div className="min-w-0">
+                <span className="block text-xs font-bold text-ink">ویرایش خودکار پس از پایان گفتار</span>
+                <span className="block text-[11px] text-ink-soft">بلافاصله به سبک انتخابی بازنویسی می‌کند</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.dictationAutoPolish)}
+                onChange={(e) =>
+                  saveSettings({ ...settings, dictationAutoPolish: e.target.checked })
+                }
+                className="h-5 w-5 shrink-0 accent-brand"
+              />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Mobile System Keyboard (Android IME + iOS Extension) */}
+      <section id="keyboard" className="space-y-4 scroll-mt-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <KeyboardGlyph size={20} className="text-brand" />
+            <h2 className="text-lg font-extrabold text-ink">کیبورد هوشمند موبایل (اندروید و آیفون)</h2>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setKeyboardTab('android')}
+              className={`v-chip min-h-[38px] text-xs ${keyboardTab === 'android' ? 'v-chip-active' : ''}`}
+            >
+              <PhoneGlyph size={14} />
+              <span>اندروید</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setKeyboardTab('ios')}
+              className={`v-chip min-h-[38px] text-xs ${keyboardTab === 'ios' ? 'v-chip-active' : ''}`}
+            >
+              <PhoneGlyph size={14} />
+              <span>آیفون و آیپد</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="glass-inset space-y-4 p-5">
+          <p className="text-xs leading-relaxed text-ink-soft sm:text-sm">
+            با کیبورد سیستم‌عامل ویراستار می‌توانید مستقیم داخل <strong className="text-ink">واتس‌اپ، تلگرام، اینستاگرام، ایمیل و یادداشت‌ها</strong> بنویسید. روی دکمهٔ <strong className="text-brand">«لحن ▾»</strong> بالای کیبورد بزنید تا جعبهٔ انتخاب ۱۳ سبک باز شود، سپس با یک لمس روی <strong className="text-brand">«ویرایش»</strong> متن همان‌جا بازنویسی می‌شود (و با دکمهٔ «بازگردانی» همیشه می‌توانید متن قبلی را برگردانید).
+          </p>
+
+          {keyboardTab === 'android' ? (
+            <div className="space-y-3">
+              {nativeKbd.platform === 'android' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openNativeKeyboardSettings()}
+                    className="v-btn-primary text-xs"
+                  >
+                    ۱. فعال‌سازی کیبورد ویراستار در تنظیمات اندروید
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void showAndroidKeyboardPicker()}
+                    className="v-btn-ghost text-xs"
+                  >
+                    ۲. انتخاب کیبورد ویراستار به عنوان کیبورد فعلی
+                  </button>
+                  {nativeKbd.keyboardEnabled && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-highlight px-3 py-1 text-xs font-bold text-success">
+                      <CheckGlyph size={13} />
+                      <span>کیبورد فعال است</span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <ol className="space-y-1.5 rounded-2xl bg-surface p-4 text-xs leading-relaxed text-ink-soft">
+                <li><strong className="text-ink">۱.</strong> وارد <strong className="text-ink">Settings → System → Keyboard → On-screen keyboard</strong> (یا <strong className="text-ink">General Management → Keyboard list</strong> در سامسونگ) شوید.</li>
+                <li><strong className="text-ink">۲.</strong> کلید <strong className="text-ink">صفحه‌کلید ویراستار (Virastar)</strong> را روشن کنید.</li>
+                <li><strong className="text-ink">۳.</strong> هنگام تایپ در هر برنامه، آیکون کیبورد گوشهٔ پایین صفحه را بزنید و <strong className="text-ink">ویراستار</strong> را انتخاب کنید.</li>
+                <li><strong className="text-ink">۴.</strong> تنظیمات کلودفلر و کلیدهای شما به‌طور خودکار با کیبورد همگام می‌شوند؛ گفتار به متن فارسی هم مستقیم روی خود کیبورد کار می‌کند.</li>
+              </ol>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {nativeKbd.platform === 'ios' && (
+                <button
+                  type="button"
+                  onClick={() => void openNativeKeyboardSettings()}
+                  className="v-btn-primary text-xs"
+                >
+                  باز کردن تنظیمات آیفون برای افزودن کیبورد
+                </button>
+              )}
+
+              <ol className="space-y-1.5 rounded-2xl bg-surface p-4 text-xs leading-relaxed text-ink-soft">
+                <li><strong className="text-ink">۱.</strong> وارد <strong className="text-ink">Settings → General → Keyboard → Keyboards</strong> شوید.</li>
+                <li><strong className="text-ink">۲.</strong> گزینهٔ <strong className="text-ink">Add New Keyboard…</strong> را بزنید و <strong className="text-ink">ویراستار (Virastar)</strong> را انتخاب کنید.</li>
+                <li><strong className="text-ink">۳.</strong> دوباره روی <strong className="text-ink">ویراستار</strong> بزنید و <strong className="text-ink">Allow Full Access</strong> را روشن کنید تا ویرایش هوشمند هوش مصنوعی فعال شود.</li>
+                <li><strong className="text-ink">۴.</strong> در هر برنامه دکمهٔ کرهٔ زمین پایین کیبورد را نگه دارید و <strong className="text-ink">ویراستار</strong> را برگزینید.</li>
+              </ol>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. Verified On-Device Offline Models Hub */}
       <OfflineModelsSection
         settings={settings}
         saveSettings={saveSettings}
         modelStatus={model}
       />
 
-      {/* Smart Keyboard Integration Guide */}
+      {/* 5. 8 Liquid Glass Themes & Sound */}
       <section className="space-y-4">
-        <div className="flex items-center gap-2 border-b border-border/80 pb-2">
-          <span className="sketch-bracket text-base">[</span>
-          <h2 className="text-lg sm:text-xl font-bold text-ink">کیبورد هوشمند ویراستار (ویژه موبایل و پیام‌رسان‌ها)</h2>
-          <span className="sketch-bracket text-base">]</span>
-        </div>
-
-        <div className="v-card p-5 space-y-3 relative">
-          <div className="sketch-tape" aria-hidden="true" />
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-            <span className="font-bold text-ink text-sm sm:text-base">استفاده مستقیم داخل واتس‌اپ، تلگرام، اینستاگرام و یادداشت‌ها</span>
-            <span className="sketch-highlight text-xs font-bold">
-              iOS Keyboard Extension
-            </span>
-          </div>
-
-          <p className="text-xs text-ink-soft leading-relaxed font-normal">
-            با کیبورد ویراستار، نیازی به کپی و جابه‌جایی متن نیست! در هر برنامه‌ای که تایپ می‌کنید، کیبورد ویراستار متن را مستقیماً ویرایش کرده، نیم‌فاصله‌ها و نشانه‌گذاری را درست می‌کند و لحن دلخواه شما را اعمال می‌کند.
-          </p>
-
-          <div className="bg-paper p-3.5 rounded-[8px_4px_10px_4px] border border-border text-xs leading-relaxed text-ink-soft space-y-1.5 font-normal">
-            <p className="font-bold text-ink">نحوه فعال‌سازی در آیفون و آیپد (فقط یک‌بار):</p>
-            <p>۱. وارد تنظیمات اصلی آیفون (<strong>Settings</strong>) شوید.</p>
-            <p>۲. به مسیر <strong>General &gt; Keyboard &gt; Keyboards</strong> بروید.</p>
-            <p>۳. گزینه <strong>«Add New Keyboard...»</strong> را بزنید و <strong>«ویراستار (Virastar)»</strong> را انتخاب کنید.</p>
-            <p>۴. روی ویراستار کلیک کرده و گزینه <strong>«Allow Full Access»</strong> را روشن کنید (برای فعال شدن هوش مصنوعی و گفتار به متن).</p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft border-t border-border pt-2.5 font-normal">
-            <span className="text-brand font-bold">💡 روش استفاده:</span>
-            <span>در هر برنامه روی آیکون کُره زمین (🌐) پایین کیبورد بزنید تا ویراستار بالا بیاید، بنویسید و دکمهٔ «✨ ویرایش با ویراستار» را لمس کنید!</span>
-          </div>
-        </div>
-      </section>
-
-      {/* Themes — 8 Sketchbook Palettes */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border/80 pb-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="sketch-bracket text-base">[</span>
-              <h2 className="text-lg sm:text-xl font-bold text-ink">پوسته‌های زنده و برگه‌های یادداشت</h2>
-              <span className="sketch-bracket text-base">]</span>
-            </div>
-            <p className="mt-1 text-xs text-ink-soft font-normal">
-              ۸ پالت رنگی با حس طبیعی کاغذ، دست‌خط، گرافیت مداد و بازخورد صوتی آرامش‌بخش
+            <h2 className="text-lg font-extrabold text-ink">پوسته‌های شیشه‌ای</h2>
+            <p className="text-xs text-ink-soft">
+              ۸ پالت روشن و شبانه با برگه‌های شیشه‌ای شناور
             </p>
           </div>
+
           <button
             type="button"
             onClick={toggleAudio}
             className={`v-chip text-xs ${audioEnabled ? 'v-chip-active' : ''}`}
-            title="روشن یا خاموش کردن صدای لمس کلیدها"
           >
-            <span>{audioEnabled ? '🔊 صدای تعاملی: روشن' : '🔇 صدای تعاملی: خاموش'}</span>
+            <SpeakerGlyph size={14} />
+            <span>{audioEnabled ? 'صدای لمس: روشن' : 'صدای لمس: خاموش'}</span>
           </button>
         </div>
 
-        <div className="grid gap-3.5 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2">
           {THEMES.map((t) => {
             const isActive = t.id === active
             return (
@@ -671,203 +1013,45 @@ export function SettingsScreen() {
                   playTactileSound(t.id, 'special')
                 }}
                 aria-pressed={isActive}
-                className={`v-card p-4 text-start transition-all cursor-pointer relative ${
-                  isActive
-                    ? 'bg-highlight/50 border-ink shadow-card scale-[1.01]'
-                    : 'hover:border-ink/70 hover:rotate-[-0.3deg]'
+                className={`glass-inset flex items-start justify-between gap-3 p-4 text-start transition-colors cursor-pointer ${
+                  isActive ? 'border-brand bg-highlight/50' : 'hover:border-brand/40'
                 }`}
               >
-                {isActive && (
-                  <div className="absolute top-0 end-0 bg-brand text-white text-[10px] font-bold px-2.5 py-0.5 rounded-bl-[6px] shadow-xs">
-                    فعال
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-ink">{t.label}</span>
+                    <span className="text-[11px] text-ink-soft">{t.taste}</span>
                   </div>
-                )}
-
-                <div className="flex items-start gap-3">
-                  <span className="text-2xl shrink-0 leading-none pt-0.5" aria-hidden="true">
-                    {t.icon}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                      <span className="font-bold text-sm sm:text-base text-ink">{t.label}</span>
-                      <span className="text-[10px] px-2 py-0.5 bg-paper rounded-[4px] border border-border text-ink-soft font-medium">
-                        {t.taste}
-                      </span>
-                    </div>
-
-                    <p className="text-xs leading-relaxed text-ink-soft mb-2 font-normal">{t.blurb}</p>
-
-                    <div className="text-[11px] leading-relaxed text-ink-soft bg-paper/70 border border-border rounded-[6px] p-2 mb-2 font-normal">
-                      <span className="font-bold text-ink">حس تعاملی: </span>
-                      {t.interactiveFeature}
-                    </div>
-
-                    {/* Palette Dots */}
-                    <div className="flex items-center justify-between pt-1 border-t border-border/60">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] text-ink-soft">پالت:</span>
-                        <div className="flex items-center gap-1">
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-black/15 shadow-xs inline-block"
-                            style={{ backgroundColor: t.palette.paper }}
-                            title="کاغذ"
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-black/15 shadow-xs inline-block"
-                            style={{ backgroundColor: t.palette.surface }}
-                            title="کارت‌ها"
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-black/15 shadow-xs inline-block"
-                            style={{ backgroundColor: t.palette.brand }}
-                            title="نشان"
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-black/15 shadow-xs inline-block"
-                            style={{ backgroundColor: t.palette.ink }}
-                            title="جوهر"
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-black/15 shadow-xs inline-block"
-                            style={{ backgroundColor: t.palette.accent }}
-                            title="چاشنی"
-                          />
-                        </div>
-                      </div>
-
-                      <span className="text-[10px] font-bold text-brand underline">
-                        {isActive ? 'پوستهٔ شما' : 'لمس برای انتخاب'}
-                      </span>
-                    </div>
+                  <p className="text-xs leading-relaxed text-ink-soft">{t.blurb}</p>
+                  <div className="flex items-center gap-1.5 pt-1">
+                    {[t.palette.paper, t.palette.surface, t.palette.brand, t.palette.ink, t.palette.accent].map(
+                      (hex, idx) => (
+                        <span
+                          key={idx}
+                          className="h-3.5 w-3.5 rounded-full border border-black/15"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ),
+                    )}
                   </div>
                 </div>
+                {isActive && <CheckGlyph size={17} className="mt-0.5 shrink-0 text-brand" />}
               </button>
             )
           })}
         </div>
-
-        {/* Live Interactive Sandbox / Theme Playground */}
-        <div className="v-card p-5 space-y-4 relative">
-          <div className="sketch-tape" aria-hidden="true" />
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-            <div className="flex items-center gap-2">
-              <span className="text-xl">✏️</span>
-              <div>
-                <h3 className="font-bold text-sm sm:text-base text-ink">آزمایشگاه زندهٔ پوسته و قلم</h3>
-                <p className="text-[11px] text-ink-soft font-normal">
-                  حس کلیدها، بافت کاغذ، صدای نگارش و رنگ این پوسته را همین‌جا بیازمایید
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => playTactileSound(active, 'special')}
-              className="v-btn-ghost text-xs px-2.5 py-1 flex items-center gap-1.5"
-            >
-              <span>🎵 آزمایش صدای این پوسته</span>
-            </button>
-          </div>
-
-          <div className="space-y-3">
-            {/* Style selector pills in sandbox */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-bold text-ink">نمونهٔ لحن:</span>
-              {[
-                { id: 'rasmi', label: 'رسمی' },
-                { id: 'edari', label: 'اداری' },
-                { id: 'hoghooghi', label: 'حقوقی' },
-                { id: 'divani', label: 'دیوانی' },
-                { id: 'khodemani', label: 'خودمانی' },
-              ].map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => {
-                    setSandboxStyle(s.id)
-                    playTactileSound(active, 'tap')
-                  }}
-                  className={`v-chip text-xs px-2.5 py-1 ${
-                    sandboxStyle === s.id ? 'v-chip-active' : ''
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Live Text Area in sandbox */}
-            <textarea
-              rows={2}
-              value={sandboxText}
-              onChange={(e) => {
-                setSandboxText(e.target.value)
-                playTactileSound(active, 'tap')
-              }}
-              className="v-field text-sm leading-relaxed resize-none"
-              placeholder="اینجا چیزی بنویسید تا حس و رنگ این پوسته را ببینید..."
-            />
-
-            {/* Interactive Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSandboxText((prev) => prev + '\u200c')
-                    playTactileSound(active, 'special')
-                  }}
-                  className="v-btn-ghost text-xs px-2.5 py-1"
-                  title="افزودن نیم‌فاصله"
-                >
-                  [نیم‌فاصله]
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSandboxText((prev) => prev + ' «»')
-                    playTactileSound(active, 'tap')
-                  }}
-                  className="v-btn-ghost text-xs px-2.5 py-1"
-                >
-                  «گیومه»
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  playTactileSound(active, 'action')
-                  const t = sandboxText
-                  setSandboxText('✨ در حال ویراستاری...')
-                  setTimeout(() => setSandboxText(t), 400)
-                }}
-                className="v-btn-primary text-xs sm:text-sm px-4 py-2"
-              >
-                <span>✨ آزمایش کلید اصلی</span>
-              </button>
-            </div>
-          </div>
-        </div>
       </section>
 
-      {/* About */}
-      <section className="space-y-4">
-        <div className="flex items-center gap-2 border-b border-border/80 pb-2">
-          <span className="sketch-bracket text-base">[</span>
-          <h2 className="text-lg sm:text-xl font-bold text-ink">درباره و شناسهٔ نرم‌افزار</h2>
-          <span className="sketch-bracket text-base">]</span>
-        </div>
-
-        <div className="v-card p-5 space-y-3 relative">
-          <div className="sketch-tape" aria-hidden="true" />
+      {/* 6. About, Updates, Made by Morad & More Apps */}
+      <section className="space-y-4 border-t border-border pt-6">
+        <div className="glass-inset space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-lg font-bold text-ink">ویراستار فارسی (Virastar)</p>
-              <p className="mt-0.5 text-xs text-ink-soft font-normal">
+              <p className="text-base font-extrabold text-ink">ویراستار فارسی (Virastar)</p>
+              <p className="mt-0.5 text-xs text-ink-soft tabular-nums">
                 نسخهٔ {faVersion(APP_VERSION)}
                 {newer && <> — نسخهٔ {faVersion(newer)} منتشر شده است.</>}
-                {!newer && checked && <> — همین تازه‌ترین نسخه است.</>}
+                {!newer && checked && <> — آخرین نسخه روی دستگاه شماست.</>}
               </p>
             </div>
             {newer && (
@@ -875,23 +1059,24 @@ export function SettingsScreen() {
                 href={DOWNLOAD}
                 target="_blank"
                 rel="noreferrer"
-                className="v-btn-primary px-5 py-2 text-xs font-bold"
+                className="v-btn-primary px-4 py-2 text-xs"
               >
-                <Star size={14} />
-                دریافت نسخهٔ {faVersion(newer)}
+                <DownloadGlyph size={14} />
+                <span>دریافت نسخهٔ {faVersion(newer)}</span>
               </a>
             )}
           </div>
-          <div className="mt-3 pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft">
-            <span className="inline-flex items-center gap-1.5 font-bold text-ink">
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-ink-soft">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
               <Star size={12} className="text-brand" />
-              ساخته‌شده با ❤️ توسط مراد (Made by Morad)
+              Made by Morad
             </span>
-            <span className="font-normal">ابزار نگارش، بازنویسی و پیرایش زبان فارسی</span>
+            <span>ابزار نگارش، گفتار و کیبورد هوشمند فارسی</span>
           </div>
         </div>
 
-        <div className="v-card p-5 space-y-2.5">
+        <div className="glass-inset space-y-3 p-5">
           <p className="text-sm font-bold text-ink">سایر برنامه‌های مراد (More Apps by Morad)</p>
           <div className="flex flex-wrap gap-2 text-xs">
             {[
@@ -900,14 +1085,14 @@ export function SettingsScreen() {
               ['Bookbind (macOS & Web)', 'https://github.com/aghamorad/bookbind'],
               ['RouteSweep (macOS)', 'https://github.com/aghamorad/routesweep'],
               ['MediaDock9 (macOS)', 'https://github.com/aghamorad/MediaDock9'],
-              ['Jeopardy (Web, macOS, iOS & Android)', 'https://github.com/aghamorad/jeopardy-iranian-edition'],
+              ['Genius! (Web, macOS, iOS & Android)', 'https://github.com/aghamorad/jeopardy-iranian-edition'],
             ].map(([name, url]) => (
               <a
                 key={url}
                 href={url}
                 target="_blank"
                 rel="noreferrer"
-                className="rounded-lg border border-border bg-paper-deep px-3 py-1.5 font-medium text-ink hover:border-brand transition-colors"
+                className="v-chip min-h-[36px] text-xs text-ink"
               >
                 {name}
               </a>
@@ -915,6 +1100,26 @@ export function SettingsScreen() {
           </div>
         </div>
       </section>
+    </div>
+  )
+}
+
+function StatusBanner({
+  status,
+}: {
+  status: { state: 'testing' | 'success' | 'error'; message: string }
+}) {
+  return (
+    <div
+      className={`rounded-2xl border px-4 py-2.5 text-xs font-semibold leading-relaxed ${
+        status.state === 'success'
+          ? 'border-success/30 bg-success/10 text-success'
+          : status.state === 'testing'
+          ? 'border-border bg-surface text-ink-soft'
+          : 'border-brand/30 bg-highlight text-brand'
+      }`}
+    >
+      {status.message}
     </div>
   )
 }
@@ -938,125 +1143,137 @@ function OfflineModelsSection({
     ram: string
   }> = [
     {
-      id: 'qwen-0.5b',
-      name: 'قوِن ۰.۵B فوق‌سبک (Qwen 2.5 0.5B)',
-      size: '۳۸۰ مگابایت',
-      badge: 'ویژه تمام گوشی‌ها',
-      recommendation: 'سبک‌ترین مدل؛ سازگار با مرورگر همه آیفون‌ها و گوشی‌های اندروید بدون پر شدن رم یا بسته شدن تب.',
-      bestFor: 'غلط‌گیری املایی، رفع ایرادات تایپی، ویرگول، نیم‌فاصله و نشانه‌گذاری',
-      ram: 'حداقل ۲ گیگابایت رم (تمام موبایل‌ها)',
-    },
-    {
-      id: 'qwen-1.5b',
-      name: 'قوِن ۱.۵B استاندارد (Qwen 2.5 1.5B)',
-      size: '۱.۰ گیگابایت',
-      badge: 'پیشنهادی (موبایل قوی و لپ‌تاپ)',
-      recommendation: 'بهترین تعادل سرعت و کیفیت؛ درک قوی گرامر و ساختار اداری و رسمی.',
-      bestFor: 'بازنویسی ایمیل، نامه‌های اداری، نامه‌های دانشگاهی و متون رسمی',
+      id: 'gemma-3-1b',
+      name: 'گوگل جما ۳ سبک (Gemma 3 1B)',
+      size: '۷۲۰ مگابایت',
+      badge: 'پیشنهادی موبایل',
+      recommendation:
+        'بهترین توازن کیفیت فارسی و حجم سبک برای آیفون، اندروید و لپ‌تاپ بدون نیاز به اینترنت.',
+      bestFor: 'غلط‌گیری، رسمی، خودمانی، اداری و مکاتبات روزمره',
       ram: 'حداقل ۴ گیگابایت رم',
     },
     {
-      id: 'qwen-3b',
-      name: 'قوِن ۳B پیشرفته (Qwen 2.5 3B)',
-      size: '۱.۸ گیگابایت',
-      badge: 'حرفه‌ای (آیپد و مک)',
-      recommendation: 'بالاترین دایره واژگان؛ توانایی بازنویسی سبک‌های پیچیده، طنز و ادبی.',
-      bestFor: 'سبک‌های دیوانی قدیم، حقوقی، لاتی، طنز و شعر',
-      ram: 'حداقل ۶ تا ۸ گیگابایت رم (آیپد پرو و مک)',
+      id: 'qwen3-1.7b',
+      name: 'قوِن ۳ استاندارد (Qwen 3 1.7B)',
+      size: '۱.۴ گیگابایت',
+      badge: 'آفلاین قوی',
+      recommendation:
+        'نسل جدید Qwen 3 با درک بهتر گرامر و بازنویسی دقیق‌تر لحن‌های فارسی.',
+      bestFor: 'بازنویسی رسمی، دانشگاهی، حقوقی و ادبی',
+      ram: 'حداقل ۶ گیگابایت رم',
+    },
+    {
+      id: 'qwen-1.5b',
+      name: 'قوِن ۲.۵ استاندارد (Qwen 2.5 1.5B)',
+      size: '۱.۲ گیگابایت',
+      badge: 'متعادل',
+      recommendation: 'پایدار و سریع روی مرورگرهای کروم و سافاری با پشتیبانی WebGPU.',
+      bestFor: 'نامه‌های کاری، اصلاح و نیم‌فاصله',
+      ram: 'حداقل ۴ تا ۶ گیگابایت رم',
+    },
+    {
+      id: 'qwen3-4b',
+      name: 'قوِن ۳ پیشرفته (Qwen 3 4B)',
+      size: '۲.۵ گیگابایت',
+      badge: 'مک و آیپد پرو',
+      recommendation:
+        'بالاترین کیفیت آفلاین درون مرورگر برای سبک‌های پیچیده مثل دیوانی، حقوقی، لاتی و شاعرانه.',
+      bestFor: 'تمام ۱۳ سبک فارسی با بیشترین دقت',
+      ram: 'حداقل ۸ گیگابایت رم (لپ‌تاپ، مک و آیپد پرو)',
+    },
+    {
+      id: 'qwen-0.5b',
+      name: 'قوِن فوق‌سبک (Qwen 2.5 0.5B)',
+      size: '۳۸۰ مگابایت',
+      badge: 'گوشی‌های سبک',
+      recommendation: 'کم‌حجم‌ترین مدل آفلاین برای گوشی‌های قدیمی‌تر یا اینترنت کند.',
+      bestFor: 'اصلاح پایه و ویرایش جمله‌های کوتاه',
+      ram: 'حداقل ۲ گیگابایت رم',
     },
   ]
 
   return (
     <section className="space-y-4">
-      <div>
-        <div className="flex items-center gap-2 border-b border-border/80 pb-2">
-          <span className="sketch-bracket text-base">[</span>
-          <h2 className="text-lg sm:text-xl font-bold text-ink">مرکز دانلود مدل‌های آفلاین</h2>
-          <span className="sketch-bracket text-base">]</span>
+      <div className="flex items-center gap-2.5">
+        <CpuGlyph size={20} className="text-brand" />
+        <div>
+          <h2 className="text-lg font-extrabold text-ink">مدل‌های آفلاین روی دستگاه</h2>
+          <p className="text-xs text-ink-soft">
+            یک‌بار دانلود می‌شوند و بعد ۱۰۰٪ بدون اینترنت روی همین دستگاه کار می‌کنند.
+          </p>
         </div>
-        <p className="mt-1 text-xs text-ink-soft font-normal">
-          مدل‌های زیر مستقیماً داخل حافظه مرورگر دستگاه شما دانلود و ذخیره می‌شوند. پس از یک‌بار دانلود، تمام ویرایش‌ها کاملاً آفلاین، بدون اینترنت و با حریم خصوصی ۱۰۰٪ انجام می‌گردد.
-        </p>
       </div>
 
-      <div className="grid gap-3.5 sm:grid-cols-1">
+      <div className="space-y-3">
         {localModelsList.map((m) => {
           const isSelected = settings.localModel === m.id
           const isInstalled = wasModelInstalled(m.id)
-          const isDownloadingThis = modelStatus.state === 'downloading' && modelStatus.modelId === m.id
+          const isDownloadingThis =
+            modelStatus.state === 'downloading' && modelStatus.modelId === m.id
           const isReadyThis = modelStatus.state === 'ready' && modelStatus.modelId === m.id
 
           return (
             <div
               key={m.id}
-              className={`v-card p-5 space-y-3 transition-all ${
-                isSelected ? 'border-ink bg-highlight/30 shadow-card' : ''
+              className={`glass-inset space-y-3 p-5 ${
+                isSelected ? 'border-brand bg-highlight/40' : ''
               }`}
             >
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-2.5">
-                <div>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-sm sm:text-base text-ink">{m.name}</span>
-                    <span className="sketch-highlight text-xs font-bold">
+                    <span className="text-sm font-bold text-ink sm:text-base">{m.name}</span>
+                    <span className="rounded-full bg-highlight px-2.5 py-0.5 text-[11px] font-bold text-brand">
                       {m.badge}
                     </span>
-                    <span className="bg-paper px-2 py-0.5 rounded-[4px] border border-border text-xs text-ink-soft">
-                      حجم: {m.size}
-                    </span>
+                    <span className="text-xs text-ink-soft tabular-nums">{m.size}</span>
                   </div>
-                  <p className="mt-1.5 text-xs text-ink-soft font-normal leading-relaxed">{m.recommendation}</p>
-                  <p className="mt-1 text-xs text-ink font-bold">
-                    🎯 کاربرد بهینه: <span className="font-normal text-ink-soft">{m.bestFor}</span>
-                  </p>
-                  <p className="text-[11px] text-ink-soft/80 font-normal">
-                    💾 سخت‌افزار مورد نیاز: {m.ram}
+                  <p className="text-xs leading-relaxed text-ink-soft">{m.recommendation}</p>
+                  <p className="text-xs text-ink-soft">
+                    <strong className="text-ink">مناسب برای:</strong> {m.bestFor} ·{' '}
+                    <span>{m.ram}</span>
                   </p>
                 </div>
               </div>
 
               {isDownloadingThis && (
-                <div className="bg-paper p-3 rounded-[8px_4px_10px_4px] border border-border">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs font-bold text-ink">
-                    <span className="flex items-center gap-1.5">
-                      <Star size={13} className="animate-spin text-brand" />
-                      در حال دریافت مدل در حافظه دستگاه…
-                    </span>
-                    <span className="font-mono">{faNum(modelStatus.progress)}٪</span>
+                    <span>در حال دریافت مدل در حافظهٔ دستگاه…</span>
+                    <span className="tabular-nums">{faNum(modelStatus.progress)}٪</span>
                   </div>
-                  <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-surface border border-border">
+                  <div className="h-2 overflow-hidden rounded-full bg-surface">
                     <div
-                      className="h-full bg-brand transition-all duration-300"
+                      className="h-full bg-brand transition-[width] duration-200"
                       style={{ width: `${modelStatus.progress}%` }}
                     />
                   </div>
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-2 text-xs">
-                  {isSelected ? (
-                    <span className="sketch-highlight font-bold text-xs">
-                      ✓ مدل فعال کنونی
-                    </span>
-                  ) : isInstalled ? (
-                    <span className="text-ink-soft text-xs">ذخیره شده در کش دستگاه</span>
-                  ) : (
-                    <span className="text-ink-soft/70 text-xs">هنوز دانلود نشده</span>
-                  )}
-                </div>
+              {modelStatus.state === 'error' && modelStatus.modelId === m.id && modelStatus.error && (
+                <p className="text-xs text-brand">{modelStatus.error}</p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                <span className="text-xs font-semibold text-ink-soft">
+                  {isSelected
+                    ? 'مدل فعال کنونی'
+                    : isInstalled
+                    ? 'دانلود شده در حافظهٔ دستگاه'
+                    : 'آماده برای دانلود'}
+                </span>
 
                 <div className="flex items-center gap-2">
                   {isInstalled && (
                     <button
                       type="button"
                       onClick={() => void removeModel(m.id)}
-                      className="v-btn-ghost px-2.5 py-1 text-xs text-brand hover:border-brand"
-                      title="پاک کردن از حافظه برای خالی شدن فضای گوشی"
+                      className="v-btn-ghost min-h-[38px] px-3 text-xs text-brand"
                     >
-                      حذف از حافظه
+                      حذف
                     </button>
                   )}
-
                   <button
                     type="button"
                     onClick={() => {
@@ -1066,16 +1283,16 @@ function OfflineModelsSection({
                       }
                     }}
                     disabled={isDownloadingThis}
-                    className={`v-btn-primary px-3.5 py-1.5 text-xs font-bold ${
-                      isSelected ? 'bg-ink text-paper' : ''
-                    }`}
+                    className="v-btn-primary min-h-[38px] px-4 text-xs"
                   >
-                    <Star size={13} />
-                    {isSelected
-                      ? 'انتخاب شده'
-                      : isInstalled
-                      ? 'فعال‌سازی مدل'
-                      : `دانلود و فعال‌سازی (${m.size})`}
+                    <DownloadGlyph size={14} />
+                    <span>
+                      {isSelected
+                        ? 'انتخاب شده'
+                        : isInstalled
+                        ? 'فعال‌سازی'
+                        : `دانلود (${m.size})`}
+                    </span>
                   </button>
                 </div>
               </div>

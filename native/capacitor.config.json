@@ -2,7 +2,7 @@
   "appId": "com.aghamorad.virastar",
   "appName": "ویراستار",
   "webDir": "../out",
-  "backgroundColor": "#f6efe1",
+  "backgroundColor": "#efe7df",
   "ios": {
     "contentInset": "never"
   }

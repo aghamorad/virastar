@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { THEMES } from '@/domain/themes'
 import { applyTheme, useActiveTheme } from '@/hooks/useActiveTheme'
 import { playTactileSound } from '@/domain/audioFeedback'
+import { CheckGlyph, ChevronDownGlyph } from './Glyphs'
 
 export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
   const active = useActiveTheme()
@@ -35,36 +36,41 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
           setOpen((v) => !v)
           playTactileSound(theme.id, 'tap')
         }}
-        className="flex items-center gap-2 border border-border bg-surface px-3 py-1.5 text-xs font-bold rounded-[8px_4px_12px_5px] shadow-soft hover:bg-highlight hover:border-ink hover:rotate-[-0.5deg] active:translate-y-[1px] cursor-pointer transition-all"
+        className={`v-btn-ghost ${compact ? 'px-3' : 'w-full justify-between px-3.5'} min-h-[42px] text-xs`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`تغییر پوسته — فعلی: ${theme.label}`}
       >
-        <span className="text-sm leading-none" aria-hidden="true">{theme.icon}</span>
-        {!compact && (
-          <span className="font-bold text-xs sm:text-sm text-ink">
-            {theme.label}
-          </span>
-        )}
+        <span className="flex min-w-0 items-center gap-2">
+          <span
+            className="h-3.5 w-3.5 shrink-0 rounded-full border border-border"
+            style={{ backgroundColor: theme.palette.brand }}
+          />
+          {!compact && <span className="truncate font-semibold text-ink">{theme.label}</span>}
+        </span>
+        <ChevronDownGlyph size={14} className="shrink-0 text-ink-soft" />
       </button>
 
       {open && (
         <div
           role="listbox"
           aria-label="پوسته‌ها"
-          className="absolute end-0 top-[calc(100%+0.5rem)] z-50 w-80 max-h-[85vh] overflow-y-auto border border-border bg-surface p-3 rounded-[12px_6px_14px_6px] shadow-card"
+          className={`glass-sheet-strong absolute z-50 w-72 max-h-[75dvh] overflow-y-auto p-2.5 ${
+            compact ? 'end-0 top-[calc(100%+0.5rem)]' : 'bottom-[calc(100%+0.5rem)] start-0'
+          }`}
         >
-          <div className="px-2 py-1.5 border-b border-border/80 mb-2 flex items-center justify-between text-ink">
-            <span className="text-xs font-bold text-accent">✎ برگه‌های یادداشت و طرح ({THEMES.length})</span>
-            <span className="text-[10px] text-ink-soft">دست‌ساز و ارگانیک</span>
+          <div className="mb-2 flex items-center justify-between border-b border-border px-2 pb-2">
+            <span className="text-xs font-bold text-ink">پوسته‌های شیشه‌ای</span>
+            <span className="text-[11px] text-ink-soft tabular-nums">{THEMES.length} طرح</span>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {THEMES.map((t) => {
               const isActive = t.id === active
               return (
                 <button
                   key={t.id}
+                  type="button"
                   role="option"
                   aria-selected={isActive}
                   onClick={() => {
@@ -72,44 +78,27 @@ export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
                     playTactileSound(t.id, 'special')
                     setOpen(false)
                   }}
-                  className={`flex w-full items-center gap-2.5 p-2 text-start transition-all cursor-pointer border rounded-[8px_4px_10px_4px] ${
-                    isActive
-                      ? 'bg-highlight text-ink border-ink shadow-soft font-extrabold'
-                      : 'bg-paper text-ink border-transparent hover:border-border hover:bg-paper-deep'
+                  className={`flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-2xl px-3 py-2 text-start transition-colors cursor-pointer ${
+                    isActive ? 'bg-highlight text-ink font-bold' : 'text-ink-soft hover:bg-highlight/40 hover:text-ink'
                   }`}
                 >
-                  <span className="text-xl shrink-0 leading-none">{t.icon}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-bold text-xs sm:text-sm truncate text-ink">{t.label}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 bg-paper-deep text-ink-soft border border-border rounded-[4px] shrink-0 font-medium">
-                        {t.taste}
-                      </span>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="flex shrink-0 items-center -space-x-1 space-x-reverse">
+                      <span
+                        className="h-4 w-4 rounded-full border border-black/15"
+                        style={{ backgroundColor: t.palette.paper }}
+                      />
+                      <span
+                        className="h-4 w-4 rounded-full border border-black/15"
+                        style={{ backgroundColor: t.palette.brand }}
+                      />
                     </div>
-
-                    <div className="mt-1 flex items-center gap-1.5">
-                      <div className="flex items-center gap-1">
-                        <span
-                          className="w-3.5 h-3.5 rounded-full border border-black/20 inline-block shadow-xs"
-                          style={{ backgroundColor: t.palette.paper }}
-                          title="کاغذ"
-                        />
-                        <span
-                          className="w-3.5 h-3.5 rounded-full border border-black/20 inline-block shadow-xs"
-                          style={{ backgroundColor: t.palette.brand }}
-                          title="نشان"
-                        />
-                        <span
-                          className="w-3.5 h-3.5 rounded-full border border-black/20 inline-block shadow-xs"
-                          style={{ backgroundColor: t.palette.accent }}
-                          title="چاشنی"
-                        />
-                      </div>
-                      <span className="text-[11px] truncate text-ink-soft font-normal">
-                        {t.blurb}
-                      </span>
+                    <div className="min-w-0">
+                      <span className="block truncate text-xs font-bold text-ink">{t.label}</span>
+                      <span className="block truncate text-[11px] text-ink-soft">{t.taste}</span>
                     </div>
                   </div>
+                  {isActive && <CheckGlyph size={15} className="shrink-0 text-brand" />}
                 </button>
               )
             })}

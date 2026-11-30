@@ -21,10 +21,9 @@ import com.getcapacitor.annotation.PermissionCallback;
 
 import java.util.List;
 
-// Dictation for the editor. Android's WebView exposes no Web Speech API, so the
-// web app asks this plugin (window.Capacitor.Plugins.VirastarSpeech) to run the
-// system recognizer instead. Emits `partialResult` events while listening and
-// one `end` event when the session finishes — matching the iOS plugin.
+// Native Persian dictation plugin for Android.
+// All SpeechRecognizer calls are dispatched on the Android main UI thread
+// and permission checks use the Capacitor alias "recordAudio".
 
 @CapacitorPlugin(
     name = "VirastarSpeech",
@@ -45,7 +44,7 @@ public class VirastarSpeechPlugin extends Plugin {
     @PluginMethod
     public void start(PluginCall call) {
         if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
-            call.reject("تشخیص گفتار در دسترس نیست");
+            call.reject("سرویس تشخیص گفتار روی این دستگاه فعال نیست");
             return;
         }
         if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
@@ -58,81 +57,95 @@ public class VirastarSpeechPlugin extends Plugin {
 
     @PermissionCallback
     private void permissionCallback(PluginCall call) {
-        if (getPermissionState(Manifest.permission.RECORD_AUDIO) == PermissionState.GRANTED) {
+        if (getPermissionState("recordAudio") == PermissionState.GRANTED) {
             beginListening(call);
         } else {
             call.reject("دسترسی به میکروفون داده نشد");
         }
     }
 
-    private void beginListening(PluginCall call) {
-        teardown();
-        final SpeechRecognizer recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
-        speechRecognizer = recognizer;
-        recognizer.setRecognitionListener(new RecognitionListener() {
-            @Override
-            public void onReadyForSpeech(Bundle params) {}
+    private void beginListening(final PluginCall call) {
+        final String locale = call.getString("locale", "fa-IR");
+        getBridge().executeOnMainThread(() -> {
+            teardownOnMain();
+            try {
+                final SpeechRecognizer recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
+                speechRecognizer = recognizer;
+                recognizer.setRecognitionListener(new RecognitionListener() {
+                    @Override public void onReadyForSpeech(Bundle params) {}
+                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onRmsChanged(float rmsdB) {}
+                    @Override public void onBufferReceived(byte[] buffer) {}
+                    @Override public void onEndOfSpeech() {}
 
-            @Override
-            public void onBeginningOfSpeech() {}
+                    @Override
+                    public void onError(int error) {
+                        String msg = error == SpeechRecognizer.ERROR_NO_MATCH
+                                || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                                ? "صدایی شنیده نشد؛ دوباره امتحان کنید."
+                                : (error == SpeechRecognizer.ERROR_NETWORK
+                                    || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                                    ? "اتصال به سرویس تشخیص گفتار برقرار نشد."
+                                    : "");
+                        notifyListeners("end", new JSObject().put("error", msg));
+                        teardownOnMain();
+                    }
 
-            @Override
-            public void onRmsChanged(float rmsdB) {}
+                    @Override
+                    public void onResults(Bundle results) {
+                        List<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+                        if (!text.isEmpty()) {
+                            notifyListeners("partialResult", new JSObject().put("transcript", text).put("isFinal", true));
+                        }
+                        notifyListeners("end", new JSObject().put("error", ""));
+                        teardownOnMain();
+                    }
 
-            @Override
-            public void onBufferReceived(byte[] buffer) {}
+                    @Override
+                    public void onPartialResults(Bundle partialResults) {
+                        List<String> matches = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+                        if (!text.isEmpty()) {
+                            notifyListeners("partialResult", new JSObject().put("transcript", text).put("isFinal", false));
+                        }
+                    }
 
-            @Override
-            public void onEndOfSpeech() {}
+                    @Override public void onEvent(int eventType, Bundle params) {}
+                });
 
-            @Override
-            public void onError(int error) {
-                notifyListeners("end", new JSObject().put("error", "error-" + error));
-                teardown();
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale);
+                intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                recognizer.startListening(intent);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("شروع تشخیص گفتار ناموفق بود");
             }
-
-            @Override
-            public void onResults(Bundle results) {
-                List<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
-                notifyListeners("partialResult", new JSObject().put("transcript", text).put("isFinal", true));
-                notifyListeners("end", new JSObject().put("error", ""));
-                teardown();
-            }
-
-            @Override
-            public void onPartialResults(Bundle partialResults) {
-                List<String> matches = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
-                notifyListeners("partialResult", new JSObject().put("transcript", text).put("isFinal", false));
-            }
-
-            @Override
-            public void onEvent(int eventType, Bundle params) {}
         });
-
-        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR");
-        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-        recognizer.startListening(intent);
-        call.resolve();
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
-        SpeechRecognizer r = speechRecognizer;
-        if (r != null) {
-            r.stopListening();
-        }
-        teardown();
-        notifyListeners("end", new JSObject().put("error", ""));
-        call.resolve();
+        getBridge().executeOnMainThread(() -> {
+            if (speechRecognizer != null) {
+                try {
+                    speechRecognizer.stopListening();
+                } catch (Exception ignored) {}
+            }
+            teardownOnMain();
+            notifyListeners("end", new JSObject().put("error", ""));
+            call.resolve();
+        });
     }
 
-    private void teardown() {
+    private void teardownOnMain() {
         if (speechRecognizer != null) {
-            speechRecognizer.destroy();
+            try {
+                speechRecognizer.destroy();
+            } catch (Exception ignored) {}
             speechRecognizer = null;
         }
     }

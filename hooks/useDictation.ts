@@ -1,14 +1,17 @@
 'use client'
 
-// Dictation for the editor. In the packaged iOS app (Capacitor) the web view
-// has no Web Speech API, so we route through the native VirastarSpeech plugin
-// (SFSpeechRecognizer) via window.Capacitor.Plugins. On the plain web we fall
-// back to the browser's native recognizer (Safari/iOS use Apple's on-device
-// engine; Chromium uses the OS engine) — no download, nothing leaves the
-// machine. The API is part of the browser/OS, so there is zero load-time cost;
-// this hook only starts streaming when asked.
+// Unified Persian Dictation Hook:
+// - Supports high-accuracy AI transcription (Cloudflare Whisper Large v3 Turbo,
+//   Direct Gemini Audio, Groq Whisper, or 100% Offline Whisper Small via ONNX)
+//   using MediaRecorder + live microphone audio-level meter.
+// - Supports live native device speech recognition (iOS SFSpeechRecognizer,
+//   Android SpeechRecognizer, or browser Web Speech API).
+// - Zero idle CPU: mic stream, AnalyserNode, and RAF loop are torn down immediately on stop.
 
 import { useEffect, useRef, useState } from 'react'
+import { HOSTED_ENDPOINT, type EngineSettings } from '@/domain/engine'
+import { transcribeAudioBlob, type DictationEngineId } from '@/domain/engines/speech'
+import { fixPunctuation, fixSpacing, fixZWNJ, normalizeChars } from '@/domain/persian'
 
 interface SpeechRecognitionEventLike {
   resultIndex: number
@@ -39,10 +42,10 @@ interface NativeSpeechPlugin {
   ) => Promise<{ remove: () => void }>
 }
 
-function createRecognition(): SpeechRecognitionLike | null {
+function createWebRecognition(): SpeechRecognitionLike | null {
   if (typeof window === 'undefined') return null
-  const global = window as unknown as Record<string, unknown>
-  const ctor = global.SpeechRecognition ?? global.webkitSpeechRecognition
+  const g = window as unknown as Record<string, unknown>
+  const ctor = g.SpeechRecognition ?? g.webkitSpeechRecognition
   if (typeof ctor !== 'function') return null
   return new (ctor as new () => SpeechRecognitionLike)()
 }
@@ -53,60 +56,268 @@ function createNativeSpeech(): NativeSpeechPlugin | null {
   return cap?.Plugins?.VirastarSpeech ?? null
 }
 
-export function useDictation(lang = 'fa-IR') {
-  // Detect the recognizer after mount: the server doesn't have one, so checking
-  // during the first render would make server HTML and client HTML disagree and
-  // fail hydration (which also kills the editor's event handlers).
+function hasMediaRecorder(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== 'undefined'
+  )
+}
+
+function pickAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return ''
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ]
+  for (const c of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(c)) return c
+    } catch {
+      /* ignore */
+    }
+  }
+  return ''
+}
+
+function normalizePersianTranscript(raw: string): string {
+  let t = normalizeChars(raw.trim())
+  t = fixZWNJ(t)
+  t = fixPunctuation(t)
+  t = fixSpacing(t)
+  return t
+}
+
+export function useDictation(settings: EngineSettings) {
   const [supported, setSupported] = useState(false)
   const [listening, setListening] = useState(false)
+  const [transcribing, setTranscribing] = useState(false)
+  const [audioLevel, setAudioLevel] = useState(0)
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [statusNote, setStatusNote] = useState<string | null>(null)
+
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const nativeRef = useRef<NativeSpeechPlugin | null>(null)
   const listenerHandlesRef = useRef<Array<{ remove: () => void }>>([])
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const rafRef = useRef<number | null>(null)
+  const timerRef = useRef<number | null>(null)
+  const chunksRef = useRef<Blob[]>([])
   const sessionRef = useRef(0)
-  const onTranscriptRef = useRef<(text: string) => void>(() => {})
+
+  const onTranscriptRef = useRef<(text: string, isFinal: boolean) => void>(() => {})
   const onEndRef = useRef<() => void>(() => {})
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
 
   useEffect(() => {
     const native = createNativeSpeech()
     nativeRef.current = native
-    setSupported(native !== null || createRecognition() !== null)
+    setSupported(hasMediaRecorder() || native !== null || createWebRecognition() !== null)
   }, [])
 
-  // Tear down any running recognition when the screen unmounts.
-  useEffect(() => {
-    return () => {
-      sessionRef.current++
-      listenerHandlesRef.current.forEach((h) => {
-        try {
-          h.remove()
-        } catch {
-          /* already removed */
-        }
-      })
-      listenerHandlesRef.current = []
-      nativeRef.current?.stop().catch(() => {})
-      nativeRef.current = null
-      recognitionRef.current?.abort()
-      recognitionRef.current = null
+  function cleanupMedia() {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
     }
-  }, [])
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current)
+      timerRef.current = null
+    }
+    mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
+    mediaStreamRef.current = null
+    audioCtxRef.current?.close().catch(() => {})
+    audioCtxRef.current = null
+    mediaRecorderRef.current = null
+    setAudioLevel(0)
+    setElapsedSeconds(0)
+  }
 
   function clearNativeListeners() {
     listenerHandlesRef.current.forEach((h) => {
       try {
         h.remove()
       } catch {
-        /* already removed */
+        /* ignore */
       }
     })
     listenerHandlesRef.current = []
   }
 
-  const start = (onTranscript: (text: string) => void, onEnd?: () => void) => {
-    const session = ++sessionRef.current
-    onTranscriptRef.current = onTranscript
-    onEndRef.current = onEnd ?? (() => {})
+  useEffect(() => {
+    return () => {
+      sessionRef.current++
+      clearNativeListeners()
+      nativeRef.current?.stop().catch(() => {})
+      recognitionRef.current?.abort()
+      recognitionRef.current = null
+      cleanupMedia()
+    }
+  }, [])
+
+  async function startAudioCapture(
+    session: number,
+    engine: DictationEngineId,
+  ) {
+    setError(null)
+    setStatusNote(null)
+    chunksRef.current = []
+
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : ''
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setError('دسترسی به میکروفون داده نشد. در تنظیمات مرورگر یا گوشی، اجازهٔ میکروفون را روشن کنید.')
+      } else if (name === 'NotFoundError') {
+        setError('میکروفونی روی این دستگاه پیدا نشد.')
+      } else {
+        setError('روشن کردن میکروفون ممکن نشد. دوباره امتحان کنید.')
+      }
+      setListening(false)
+      onEndRef.current()
+      return
+    }
+
+    if (sessionRef.current !== session) {
+      stream.getTracks().forEach((t) => t.stop())
+      return
+    }
+
+    mediaStreamRef.current = stream
+
+    // Live audio level meter (active only while recording)
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const ctx = new AudioCtx()
+      audioCtxRef.current = ctx
+      const source = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 256
+      source.connect(analyser)
+      const data = new Uint8Array(analyser.frequencyBinCount)
+
+      const tick = () => {
+        if (sessionRef.current !== session || !audioCtxRef.current) return
+        analyser.getByteTimeDomainData(data)
+        let sum = 0
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128
+          sum += v * v
+        }
+        const rms = Math.sqrt(sum / data.length)
+        setAudioLevel(Math.min(100, Math.round(rms * 340)))
+        rafRef.current = requestAnimationFrame(tick)
+      }
+      rafRef.current = requestAnimationFrame(tick)
+    } catch {
+      /* meter optional */
+    }
+
+    const mimeType = pickAudioMimeType()
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+    mediaRecorderRef.current = recorder
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data)
+    }
+
+    recorder.onstop = async () => {
+      const recordedChunks = chunksRef.current
+      chunksRef.current = []
+      cleanupMedia()
+      setListening(false)
+
+      if (sessionRef.current !== session || recordedChunks.length === 0) {
+        onEndRef.current()
+        return
+      }
+
+      const blob = new Blob(recordedChunks, { type: mimeType || 'audio/webm' })
+      if (blob.size < 400) {
+        setError('صدایی شنیده نشد؛ هنگام صحبت کمی نزدیک‌تر به میکروفون باشید.')
+        onEndRef.current()
+        return
+      }
+
+      setTranscribing(true)
+      setStatusNote(
+        engine === 'whisper-offline'
+          ? 'در حال تبدیل گفتار به متن با ویسپر آفلاین روی دستگاه…'
+          : 'در حال تبدیل دقیق گفتار فارسی به متن…',
+      )
+      try {
+        const s = settingsRef.current
+        const endpoint =
+          s.backend === 'custom-worker' && s.endpoint?.trim()
+            ? s.endpoint.trim()
+            : HOSTED_ENDPOINT
+        const res = await transcribeAudioBlob(blob, {
+          engine,
+          endpoint,
+          language: s.dictationLanguage ?? 'fa-IR',
+          cloudflareAccountId: s.cloudflareAccountId,
+          cloudflareApiToken: s.cloudflareApiToken,
+          geminiApiKey: s.geminiApiKey,
+          groqApiKey: s.groqApiKey,
+        })
+        if (sessionRef.current !== session) return
+        const finalText = s.dictationAutoNormalize !== false
+          ? normalizePersianTranscript(res.text)
+          : res.text.trim()
+        if (!finalText) {
+          setError('متنی از صدا تشخیص داده نشد؛ لطفاً واضح‌تر صحبت کنید.')
+        } else {
+          onTranscriptRef.current(finalText, true)
+          setStatusNote(null)
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        setError(
+          `تبدیل گفتار ابری انجام نشد (${msg}). می‌توانید در تنظیمات گفتار، گزینهٔ «گفتار زندهٔ دستگاه» یا «ویسپر آفلاین» را انتخاب کنید.`,
+        )
+      } finally {
+        if (sessionRef.current === session) {
+          setTranscribing(false)
+          setStatusNote(null)
+          onEndRef.current()
+        }
+      }
+    }
+
+    const startedAt = Date.now()
+    setElapsedSeconds(0)
+    timerRef.current = window.setInterval(() => {
+      const secs = Math.floor((Date.now() - startedAt) / 1000)
+      setElapsedSeconds(secs)
+      // Cap single recording at 90s for snappy cloud/offline Whisper transcription
+      if (secs >= 90 && recorder.state === 'recording') {
+        recorder.stop()
+      }
+    }, 500)
+
+    recorder.start(250)
+    setListening(true)
+  }
+
+  function startDeviceSpeech(session: number) {
+    setError(null)
+    setStatusNote(null)
+    const locale = settingsRef.current.dictationLanguage === 'fa-en' ? 'fa-IR' : 'fa-IR'
 
     const native = nativeRef.current
     if (native) {
@@ -117,32 +328,55 @@ export function useDictation(lang = 'fa-IR') {
           if (sessionRef.current === session) fn(data)
         }
       native
-        .addListener('partialResult', guard((data) => {
-          if (typeof data.transcript === 'string') onTranscriptRef.current(data.transcript)
-        }))
+        .addListener(
+          'partialResult',
+          guard((data) => {
+            if (typeof data.transcript === 'string') {
+              const txt =
+                data.isFinal && settingsRef.current.dictationAutoNormalize !== false
+                  ? normalizePersianTranscript(data.transcript)
+                  : data.transcript
+              onTranscriptRef.current(txt, Boolean(data.isFinal))
+            }
+          }),
+        )
         .then((h) => listenerHandlesRef.current.push(h))
       native
-        .addListener('end', guard(() => {
-          setListening(false)
-          onEndRef.current()
-        }))
+        .addListener(
+          'end',
+          guard((data) => {
+            setListening(false)
+            if (data.error) setError(data.error)
+            onEndRef.current()
+          }),
+        )
         .then((h) => listenerHandlesRef.current.push(h))
       native
-        .start({ locale: lang })
+        .start({ locale })
         .then(() => {
           if (sessionRef.current === session) setListening(true)
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           setListening(false)
+          setError(err instanceof Error ? err.message : 'شروع تشخیص گفتار دستگاه ممکن نشد.')
           onEndRef.current()
         })
       return
     }
 
-    const recognition = createRecognition()
-    if (!recognition) return
+    const recognition = createWebRecognition()
+    if (!recognition) {
+      // Fall back transparently to Whisper cloud if browser lacks Web Speech API
+      if (hasMediaRecorder()) {
+        void startAudioCapture(session, 'whisper-cloud')
+        return
+      }
+      setError('این مرورگر از تشخیص گفتار پشتیبانی نمی‌کند.')
+      onEndRef.current()
+      return
+    }
 
-    recognition.lang = lang
+    recognition.lang = locale
     recognition.continuous = true
     recognition.interimResults = true
 
@@ -151,21 +385,31 @@ export function useDictation(lang = 'fa-IR') {
       let interim = ''
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i]
-        if (result.isFinal) finalText += result[0].transcript
+        if (result.isFinal) finalText += result[0].transcript + ' '
         else interim += result[0].transcript
       }
-      onTranscriptRef.current(finalText + (interim ? ' ' + interim : ''))
+      const combined = (finalText + interim).trim()
+      const isFinal = interim.length === 0 && finalText.trim().length > 0
+      const out =
+        isFinal && settingsRef.current.dictationAutoNormalize !== false
+          ? normalizePersianTranscript(combined)
+          : combined
+      onTranscriptRef.current(out, isFinal)
     }
+
     recognition.onerror = (event: { error?: string }) => {
       const err = event.error || ''
       if (err === 'not-allowed') {
         setError('دسترسی به میکروفون داده نشد. لطفاً در تنظیمات مرورگر اجازه دهید.')
       } else if (err === 'language-not-supported' || err === 'service-not-allowed') {
-        setError('تشخیص گفتار فارسی در این مرورگر پشتیبانی نمی‌شود (پیشنهاد: کروم روی اندروید یا مک).')
+        setError(
+          'تشخیص گفتار زندهٔ فارسی در این مرورگر فعال نیست؛ در تنظیمات گفتار گزینهٔ «ویسپر ابری کلودفلر» را انتخاب کنید.',
+        )
       } else if (err && err !== 'no-speech' && err !== 'aborted') {
         setError(`خطای ورودی صوتی: ${err}`)
       }
     }
+
     recognition.onend = () => {
       setListening(false)
       if (recognitionRef.current === recognition) recognitionRef.current = null
@@ -174,7 +418,6 @@ export function useDictation(lang = 'fa-IR') {
 
     recognitionRef.current = recognition
     try {
-      setError(null)
       recognition.start()
       setListening(true)
     } catch {
@@ -182,12 +425,42 @@ export function useDictation(lang = 'fa-IR') {
     }
   }
 
+  const start = (onTranscript: (text: string, isFinal: boolean) => void, onEnd?: () => void) => {
+    const session = ++sessionRef.current
+    onTranscriptRef.current = onTranscript
+    onEndRef.current = onEnd ?? (() => {})
+
+    const chosenEngine = settingsRef.current.dictationEngine ?? 'whisper-cloud'
+    if (chosenEngine === 'device') {
+      startDeviceSpeech(session)
+      return
+    }
+
+    if (hasMediaRecorder()) {
+      void startAudioCapture(session, chosenEngine)
+    } else {
+      startDeviceSpeech(session)
+    }
+  }
+
   const stop = () => {
+    const rec = mediaRecorderRef.current
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop()
+      } catch {
+        cleanupMedia()
+        setListening(false)
+      }
+      return
+    }
+
     const native = nativeRef.current
-    if (native) {
+    if (native && listening) {
       native.stop().catch(() => {})
       return
     }
+
     const recognition = recognitionRef.current
     if (!recognition) return
     const session = sessionRef.current
@@ -197,8 +470,6 @@ export function useDictation(lang = 'fa-IR') {
     } catch {
       /* already stopped */
     }
-    // stop() should end the session, but some engines never fire onend; abort
-    // as a fallback without ever killing a newly-started session.
     setTimeout(() => {
       if (sessionRef.current !== session) return
       try {
@@ -209,5 +480,16 @@ export function useDictation(lang = 'fa-IR') {
     }, 800)
   }
 
-  return { supported, listening, error, clearError: () => setError(null), start, stop }
+  return {
+    supported,
+    listening,
+    transcribing,
+    audioLevel,
+    elapsedSeconds,
+    error,
+    statusNote,
+    clearError: () => setError(null),
+    start,
+    stop,
+  }
 }

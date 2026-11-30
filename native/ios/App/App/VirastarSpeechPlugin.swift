@@ -2,13 +2,19 @@ import Capacitor
 import AVFoundation
 import Speech
 
-// Dictation for the in-app editor. WKWebView has no Web Speech API, so the
-// web app asks this plugin (via window.Capacitor.Plugins.VirastarSpeech) to
-// run the system speech recognizer instead. Emits `partialResult` events
-// while listening and one `end` event when the session finishes.
+// Native Persian dictation plugin for iOS (Capacitor 8).
+// Conforms to CAPBridgedPlugin and checks both Microphone + Speech permissions.
 
 @objc(VirastarSpeech)
-public class VirastarSpeech: CAPPlugin {
+public class VirastarSpeech: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "VirastarSpeech"
+    public let jsName = "VirastarSpeech"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "isSupported", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise)
+    ]
+
     private var recognizer: SFSpeechRecognizer?
     private var audioEngine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -25,22 +31,31 @@ public class VirastarSpeech: CAPPlugin {
         recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale))
         recognizer?.queue = OperationQueue()
 
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] micGranted in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                guard status == .authorized else {
-                    call.reject("دسترسی به تشخیص گفتار داده نشد")
+                guard micGranted else {
+                    call.reject("دسترسی به میکروفون داده نشد")
                     return
                 }
-                guard let recognizer = self.recognizer, recognizer.isAvailable else {
-                    call.reject("تشخیص گفتار در دسترس نیست")
-                    return
-                }
-                do {
-                    try self.startSession(recognizer)
-                    call.resolve()
-                } catch {
-                    call.reject("شروع دیکته ناموفق بود: \(error.localizedDescription)")
+                SFSpeechRecognizer.requestAuthorization { [weak self] status in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        guard status == .authorized else {
+                            call.reject("دسترسی به تشخیص گفتار اپل داده نشد")
+                            return
+                        }
+                        guard let recognizer = self.recognizer, recognizer.isAvailable else {
+                            call.reject("سرویس تشخیص گفتار فارسی در این لحظه در دسترس نیست")
+                            return
+                        }
+                        do {
+                            try self.startSession(recognizer)
+                            call.resolve()
+                        } catch {
+                            call.reject("شروع دیکته ناموفق بود: \(error.localizedDescription)")
+                        }
+                    }
                 }
             }
         }

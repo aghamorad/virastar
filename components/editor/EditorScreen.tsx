@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { MODES, getMode, type WritingMode } from '@/domain/modes'
+import Link from 'next/link'
+import { MODES, getMode } from '@/domain/modes'
 import { runEdit, type EditResult } from '@/domain/engine'
 import { useSettings } from '@/hooks/useSettings'
 import { useHistory } from '@/hooks/useHistory'
@@ -9,9 +10,21 @@ import { useDictation } from '@/hooks/useDictation'
 import { useActiveTheme } from '@/hooks/useActiveTheme'
 import { playTactileSound } from '@/domain/audioFeedback'
 import { clearDraft, readDraft } from '@/services/draft'
+import { syncSettingsToNativeKeyboard } from '@/services/nativeBridge'
 import { Star } from '../Star'
 import { ModeGlyph } from './ModeGlyph'
-import { CheckGlyph, CopyGlyph, MicGlyph, SaveGlyph, ShareGlyph } from '../Glyphs'
+import {
+  CheckGlyph,
+  CloseGlyph,
+  CopyGlyph,
+  EditGlyph,
+  KeyboardGlyph,
+  MicGlyph,
+  PasteGlyph,
+  SaveGlyph,
+  ShareGlyph,
+  SlidersGlyph,
+} from '../Glyphs'
 import { PersianKeyboard } from './PersianKeyboard'
 
 const PROMPT_SUGGESTIONS = [
@@ -32,10 +45,22 @@ const PROMPT_SUGGESTIONS = [
   },
   {
     title: 'چت دوستانه با رفیق',
-    modeId: 'khodemani',
+    modeId: 'khodmani',
     text: 'سلام کجایی پسر خبری ازت نیست بیا فردا بریم بیرون یه قهوه‌ای بخوریم حرف بزنیم دلم برات تنگ شده.',
   },
 ]
+
+const CATEGORY_MAP: Record<'divan' | 'adab' | 'kooche', string[]> = {
+  divan: ['tashih', 'rasmi', 'edari', 'hoghooghi', 'divani'],
+  adab: ['adabi', 'daneshgahi', 'shaeraneh'],
+  kooche: ['khodmani', 'lati', 'taaroofi', 'pachelhkhor', 'naslezed'],
+}
+
+function categoryForMode(id: string): 'divan' | 'adab' | 'kooche' {
+  if (CATEGORY_MAP.adab.includes(id)) return 'adab'
+  if (CATEGORY_MAP.kooche.includes(id)) return 'kooche'
+  return 'divan'
+}
 
 function faNum(n: number): string {
   return n.toLocaleString('fa-IR')
@@ -46,9 +71,26 @@ function countWords(s: string): number {
   return m ? m.length : 0
 }
 
+function formatSeconds(sec: number): string {
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return `${faNum(m)}:${s < 10 ? '۰' : ''}${faNum(s)}`
+}
+
+function dictationEngineShortLabel(engine?: string): string {
+  if (engine === 'device') return 'گفتار زندهٔ دستگاه'
+  if (engine === 'whisper-offline') return 'ویسپر آفلاین'
+  if (engine === 'gemini-audio') return 'جمینی صوتی'
+  if (engine === 'groq-whisper') return 'Groq ویسپر'
+  return 'ویسپر کلودفلر'
+}
+
 export function EditorScreen({ initialMode }: { initialMode?: string }) {
-  const [modeId, setModeId] = useState<string>(initialMode ?? 'tashih')
-  const [qalamdanCategory, setQalamdanCategory] = useState<'divan' | 'adab' | 'kooche'>('divan')
+  const validInitial = initialMode && MODES.some((m) => m.id === initialMode) ? initialMode : 'tashih'
+  const [modeId, setModeId] = useState<string>(validInitial)
+  const [category, setCategory] = useState<'divan' | 'adab' | 'kooche'>(() =>
+    categoryForMode(validInitial),
+  )
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<EditResult | null>(null)
@@ -58,13 +100,32 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   const [showDiff, setShowDiff] = useState(false)
   const [showKeyboard, setShowKeyboard] = useState(false)
   const [zenMode, setZenMode] = useState(false)
+
   const activeTheme = useActiveTheme()
-  const [settings] = useSettings()
+  const [settings, saveSettings] = useSettings()
   const { add } = useHistory()
   const resultRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const dictation = useDictation('fa-IR')
+  const dictation = useDictation(settings)
   const anchorRef = useRef<{ before: string; after: string } | null>(null)
+  const latestInputRef = useRef(input)
+  latestInputRef.current = input
+
+  const mode = getMode(modeId)
+  const words = countWords(input)
+
+  useEffect(() => {
+    if (initialMode && MODES.some((m) => m.id === initialMode)) {
+      setModeId(initialMode)
+      setCategory(categoryForMode(initialMode))
+    }
+  }, [initialMode])
+
+  function selectMode(nextId: string) {
+    setModeId(nextId)
+    setCategory(categoryForMode(nextId))
+    syncSettingsToNativeKeyboard(settings, nextId)
+  }
 
   function insertAtCursor(text: string) {
     playTactileSound(activeTheme, text === '\u200c' ? 'special' : 'tap')
@@ -114,26 +175,17 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     }
   }
 
-  const mode = getMode(modeId)
-  const words = countWords(input)
-
-  useEffect(() => {
-    if (initialMode && getMode(initialMode)) {
-      setModeId(initialMode)
-    }
-  }, [initialMode])
-
-  // Global keyboard shortcuts (⌘+Enter for edit, ⌘+⇧+C for copy)
+  // Global keyboard shortcuts (Cmd/Ctrl+Enter to edit, Cmd/Ctrl+Shift+C to copy)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
-        handleEdit()
+        void handleEdit()
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'c' || e.key === 'C')) {
         if (result?.output) {
           e.preventDefault()
-          handleCopy()
+          void handleCopy()
         }
       }
     }
@@ -141,19 +193,20 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  // Pick up handed-off text
+  // Pick up draft handed off from History
   useEffect(() => {
     const draft = readDraft()
     if (draft && !input) {
       setInput(draft.input)
-      setModeId(draft.modeId)
+      selectMode(draft.modeId)
       clearDraft()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function handleEdit() {
-    const text = input.trim()
+  async function handleEdit(overrideModeId?: string, overrideText?: string) {
+    const text = (overrideText ?? latestInputRef.current).trim()
+    const targetMode = overrideModeId ?? modeId
     if (!text || busy) return
     playTactileSound(activeTheme, 'action')
     setBusy(true)
@@ -162,8 +215,9 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     setLiveOutput('')
 
     try {
-      const res = await runEdit(text, modeId, settings, (chunk) => {
-        setLiveOutput((prev) => prev + chunk)
+      // onPartial receives the full accumulated text, not a delta chunk
+      const res = await runEdit(text, targetMode, settings, (fullText) => {
+        setLiveOutput(fullText)
       })
       setResult(res)
       playTactileSound(activeTheme, 'special')
@@ -192,7 +246,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
         playTactileSound(activeTheme, 'tap')
       }
     } catch {
-      // Clipboard denied
+      /* clipboard denied */
     }
   }
 
@@ -223,12 +277,14 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     if (!result?.output) return
     playTactileSound(activeTheme, 'special')
     if (navigator.share) {
-      navigator.share({
-        title: `ویراستار — پیرایش به سبک ${mode.label}`,
-        text: result.output,
-      }).catch(() => {})
+      navigator
+        .share({
+          title: `ویراستار — ${mode.label}`,
+          text: result.output,
+        })
+        .catch(() => {})
     } else {
-      handleCopy()
+      void handleCopy()
     }
   }
 
@@ -236,7 +292,6 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     playTactileSound(activeTheme, 'special')
     if (dictation.listening) {
       dictation.stop()
-      anchorRef.current = null
       return
     }
     const el = inputRef.current
@@ -251,121 +306,97 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     } else {
       anchorRef.current = { before: input, after: '' }
     }
-    dictation.start((transcript) => {
-      const anchor = anchorRef.current
-      if (!anchor) {
-        setInput(transcript)
-        return
-      }
-      const spacer = anchor.before && !anchor.before.endsWith(' ') ? ' ' : ''
-      setInput(anchor.before + spacer + transcript + anchor.after)
-    })
+
+    dictation.start(
+      (transcript, isFinal) => {
+        const anchor = anchorRef.current
+        const combined = anchor
+          ? anchor.before +
+            (anchor.before && !anchor.before.endsWith(' ') ? ' ' : '') +
+            transcript +
+            anchor.after
+          : transcript
+        setInput(combined)
+        if (isFinal && settings.dictationAutoPolish && combined.trim()) {
+          void handleEdit(modeId, combined)
+        }
+      },
+      () => {
+        anchorRef.current = null
+      },
+    )
   }
 
-  // Filter drawer modes
-  const drawerModes = MODES.filter((m) => {
-    if (qalamdanCategory === 'divan') {
-      return ['tashih', 'rasmi', 'edari', 'hoghooghi', 'divani'].includes(m.id)
-    }
-    if (qalamdanCategory === 'adab') {
-      return ['adabi', 'daneshgahi', 'shaerane'].includes(m.id)
-    }
-    return ['khodemani', 'lati', 'taarofi', 'pachekhari', 'genz'].includes(m.id)
-  })
+  const drawerModes = MODES.filter((m) => CATEGORY_MAP[category].includes(m.id))
 
   return (
-    <div className={`space-y-6 max-w-6xl mx-auto ${zenMode ? 'max-w-4xl' : ''}`}>
-      {/* Top Banner & Zen Mode Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border border-border bg-surface p-3 rounded-[10px_4px_12px_6px] shadow-soft">
-        <div className="flex items-center gap-2">
-          <span className="sketch-bracket text-base">[</span>
-          <span className="text-sm font-bold text-ink">
-            میز نگارش و یادداشت‌برداری ویراستار
-          </span>
-          <span className="sketch-bracket text-base">]</span>
-          <span className="text-xs text-ink-soft hidden sm:inline-block">
-            · پیرایش روان، درست‌نویسی و بازآفرینی زبان فارسی
-          </span>
+    <div className={`mx-auto space-y-6 ${zenMode ? 'max-w-4xl' : 'max-w-5xl'}`}>
+      {/* Integrated Sheet Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+        <div className="min-w-0">
+          <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+            میز ویرایش و بازنویسی
+          </h1>
+          <p className="mt-0.5 text-xs text-ink-soft sm:text-sm">
+            بنویسید یا بگویید، لحن را انتخاب کنید و متن پیراسته تحویل بگیرید.
+          </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setZenMode(!zenMode)
-            playTactileSound(activeTheme, 'tap')
-          }}
-          className={`v-btn-ghost text-xs px-3 py-1 font-bold ${
-            zenMode ? 'bg-highlight border-ink font-extrabold' : ''
-          }`}
-        >
-          <span>{zenMode ? '🪶 خروج از حالت خلوت' : '🪶 حالت تمرکز و خلوت'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setZenMode(!zenMode)
+              playTactileSound(activeTheme, 'tap')
+            }}
+            className={`v-chip text-xs ${zenMode ? 'v-chip-active' : ''}`}
+          >
+            <span>{zenMode ? 'نمایش سبک‌ها' : 'حالت تمرکز'}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Stylus Chest (قلم‌دان سبک‌ها) */}
+      {/* 13-Mode Style Selector Drawer */}
       {!zenMode && (
-        <section className="v-card p-4 sm:p-5 space-y-4 relative">
-          <div className="sketch-tape" aria-hidden="true" />
-
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-            <div className="flex items-center gap-2">
-              <span className="sketch-blue-note text-xs font-bold">
-                قلم‌دان
-              </span>
-              <span className="font-bold text-sm sm:text-base text-ink">
-                سیزده لحن و آوای زبان فارسی
-              </span>
+        <section className="space-y-3.5" aria-label="انتخاب سبک نگارش">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'divan', label: 'دیوان و رسمی (۵)' },
+                  { id: 'adab', label: 'ادبی و علمی (۳)' },
+                  { id: 'kooche', label: 'صمیمی و طنز (۵)' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setCategory(tab.id)
+                    playTactileSound(activeTheme, 'tap')
+                  }}
+                  className={`v-chip text-xs ${category === tab.id ? 'v-chip-active' : ''}`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
-            {/* Drawer Tabs */}
-            <div className="flex items-center gap-1.5 bg-paper p-1 border border-border rounded-[8px_4px_10px_4px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setQalamdanCategory('divan')
-                  playTactileSound(activeTheme, 'tap')
-                }}
-                className={`px-3 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] transition-all cursor-pointer ${
-                  qalamdanCategory === 'divan'
-                    ? 'bg-highlight text-ink border border-ink shadow-soft font-extrabold'
-                    : 'text-ink-soft hover:text-ink'
-                }`}
-              >
-                دیوان و دفتر (اداری)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setQalamdanCategory('adab')
-                  playTactileSound(activeTheme, 'tap')
-                }}
-                className={`px-3 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] transition-all cursor-pointer ${
-                  qalamdanCategory === 'adab'
-                    ? 'bg-highlight text-ink border border-ink shadow-soft font-extrabold'
-                    : 'text-ink-soft hover:text-ink'
-                }`}
-              >
-                ادبستان و اندیشه
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setQalamdanCategory('kooche')
-                  playTactileSound(activeTheme, 'tap')
-                }}
-                className={`px-3 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] transition-all cursor-pointer ${
-                  qalamdanCategory === 'kooche'
-                    ? 'bg-highlight text-ink border border-ink shadow-soft font-extrabold'
-                    : 'text-ink-soft hover:text-ink'
-                }`}
-              >
-                کوچه و بازار (صمیمانه)
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const sample =
+                  PROMPT_SUGGESTIONS.find((s) => s.modeId === modeId) ?? PROMPT_SUGGESTIONS[0]
+                setInput(sample.text)
+                playTactileSound(activeTheme, 'special')
+              }}
+              className="v-btn-ghost min-h-[38px] px-3.5 py-1.5 text-xs"
+            >
+              درج متن نمونه
+            </button>
           </div>
 
-          {/* Drawer Modes Grid */}
-          <div className="grid gap-2 grid-cols-2 sm:grid-cols-3 md:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
             {drawerModes.map((m) => {
               const isActive = m.id === modeId
               return (
@@ -373,20 +404,21 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                   key={m.id}
                   type="button"
                   onClick={() => {
-                    setModeId(m.id)
+                    selectMode(m.id)
                     playTactileSound(activeTheme, 'tap')
                   }}
-                  className={`flex flex-col items-start p-2.5 text-start transition-all cursor-pointer border rounded-[8px_4px_10px_4px] ${
+                  aria-pressed={isActive}
+                  className={`flex min-h-[60px] flex-col items-start justify-center rounded-2xl border px-3.5 py-2.5 text-start transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-highlight text-ink border-ink shadow-soft font-extrabold'
-                      : 'bg-paper text-ink border-border hover:border-ink/60 hover:bg-paper-deep'
+                      ? 'border-brand bg-highlight text-ink'
+                      : 'border-border bg-paper-deep text-ink hover:border-brand/40 hover:bg-surface'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5 w-full mb-1">
-                    <ModeGlyph modeId={m.id} size={16} className="text-brand" />
-                    <span className="font-bold text-xs sm:text-sm truncate text-ink">{m.label}</span>
+                  <div className="flex w-full items-center gap-2">
+                    <ModeGlyph modeId={m.id} size={16} className="shrink-0 text-brand" />
+                    <span className="truncate text-sm font-bold text-ink">{m.label}</span>
                   </div>
-                  <span className="text-[10px] leading-4 text-ink-soft line-clamp-1 font-normal">
+                  <span className="mt-0.5 line-clamp-1 text-[11px] text-ink-soft">
                     {m.tagline}
                   </span>
                 </button>
@@ -394,60 +426,39 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             })}
           </div>
 
-          {/* Active Style Strip */}
-          <div className="border-t border-border pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink bg-paper p-2.5 rounded-[8px_4px_10px_4px] border border-border">
-            <p className="flex items-center gap-1.5">
-              <span className="text-brand font-bold">لحن انتخابی:</span>
-              <span className="sketch-highlight font-bold">{mode.label}</span>
-              <span className="text-ink-soft">— {mode.description}</span>
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                const sample = PROMPT_SUGGESTIONS.find((s) => s.modeId === modeId) ?? PROMPT_SUGGESTIONS[0]
-                setInput(sample.text)
-                playTactileSound(activeTheme, 'special')
-              }}
-              className="v-btn-ghost text-xs px-2.5 py-1"
-            >
-              <span>✎ درج متن نمونه</span>
-            </button>
-          </div>
+          <p className="text-xs leading-relaxed text-ink-soft">
+            <span className="font-bold text-brand">{mode.label}: </span>
+            {mode.description}
+          </p>
         </section>
       )}
 
-      {/* The Dual Sketch Sheets */}
-      <div className="grid gap-6 lg:grid-cols-2 items-start">
-        {/* Panel 1: Raw Draft Sheet */}
-        <section className="v-card flex flex-col relative">
-          <div className="sketch-tape" aria-hidden="true" />
-
-          {/* Header Strip */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-paper/60 rounded-t-[14px_6px_0px_0px]">
+      {/* Dual Writing & Refined Workspace */}
+      <div className="grid items-start gap-5 lg:grid-cols-2">
+        {/* Input Draft Panel */}
+        <section className="glass-inset flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
             <div className="flex items-center gap-2">
-              <span className="sketch-bracket text-sm">[</span>
-              <span className="font-bold text-sm text-ink">برگ پیش‌نویس</span>
-              <span className="sketch-bracket text-sm">]</span>
-              <span className="text-xs text-ink-soft bg-surface px-2 py-0.5 border border-border rounded-[4px]">
+              <h2 className="text-sm font-bold text-ink">متن پیش‌نویس</h2>
+              <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-ink-soft tabular-nums">
                 {faNum(words)} واژه
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handlePaste}
-                className="v-btn-ghost text-xs px-2.5 py-1"
-                title="جای‌گذاری متن از حافظه"
+                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
               >
-                📋 چسباندن
+                <PasteGlyph size={14} />
+                <span>چسباندن</span>
               </button>
               {input && (
                 <button
                   type="button"
                   onClick={handleClear}
-                  className="v-btn-ghost text-xs px-2 py-1 text-brand hover:border-brand"
-                  title="پاک کردن متن"
+                  className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs text-brand"
                 >
                   پاک کردن
                 </button>
@@ -455,22 +466,77 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             </div>
           </div>
 
-          {/* Textarea Area */}
-          <div className="p-4 sm:p-5 min-h-[300px] flex flex-col justify-between">
+          {/* Live Dictation Status / Audio Meter Strip */}
+          {(dictation.listening || dictation.transcribing || dictation.error) && (
+            <div className="border-b border-border bg-surface px-4 py-3 space-y-2">
+              {dictation.listening && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-brand" aria-hidden="true" />
+                    <span className="text-xs font-bold text-ink">
+                      در حال گوش دادن ({dictationEngineShortLabel(settings.dictationEngine)})
+                    </span>
+                    <span className="text-xs text-ink-soft tabular-nums">
+                      {formatSeconds(dictation.elapsedSeconds)}
+                    </span>
+                  </div>
+                  {/* Live audio volume meter */}
+                  <div className="flex items-center gap-1" aria-hidden="true">
+                    {[18, 35, 55, 75, 92].map((threshold, idx) => (
+                      <span
+                        key={idx}
+                        className="w-1.5 rounded-full transition-opacity"
+                        style={{
+                          height: `${10 + idx * 3}px`,
+                          backgroundColor:
+                            dictation.audioLevel >= threshold
+                              ? 'var(--color-brand)'
+                              : 'var(--color-border)',
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {dictation.transcribing && (
+                <p className="text-xs font-semibold text-brand">
+                  {dictation.statusNote ?? 'در حال تبدیل دقیق گفتار فارسی به متن…'}
+                </p>
+              )}
+
+              {dictation.error && (
+                <div className="flex items-start justify-between gap-2 text-xs text-brand">
+                  <p className="leading-relaxed">{dictation.error}</p>
+                  <button
+                    type="button"
+                    onClick={dictation.clearError}
+                    className="shrink-0 p-1 text-ink-soft hover:text-ink cursor-pointer"
+                    aria-label="بستن پیام خطا"
+                  >
+                    <CloseGlyph size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Main Persian Textarea */}
+          <div className="flex min-h-[280px] flex-col justify-between p-4 sm:p-5">
             <textarea
               id="virastar-input"
               ref={inputRef}
               dir="rtl"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="اینجا بنویسید… هر نوشته‌ای، از پیام کاری تا مقاله یا نامه رسمی"
-              className="w-full flex-1 bg-transparent text-base sm:text-lg leading-relaxed outline-none resize-none text-ink font-medium placeholder:text-ink-soft/40 min-h-[220px]"
+              placeholder="اینجا بنویسید یا دکمهٔ گفتار را بزنید و راحت به فارسی صحبت کنید…"
+              className="min-h-[200px] w-full flex-1 resize-none rounded-xl bg-transparent text-base leading-relaxed text-ink placeholder:text-ink-soft/55 sm:text-lg"
             />
 
             {!input && (
-              <div className="mt-4 pt-4 border-t border-dashed border-border">
-                <p className="text-xs font-bold text-accent mb-2">
-                  ✎ نمونه‌های شروع سریع برای امتحان:
+              <div className="mt-4 border-t border-border pt-3.5">
+                <p className="mb-2 text-xs font-semibold text-ink-soft">
+                  نمونه‌های آماده برای امتحان سریع
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {PROMPT_SUGGESTIONS.map((item, idx) => (
@@ -479,13 +545,13 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                       type="button"
                       onClick={() => {
                         setInput(item.text)
-                        setModeId(item.modeId)
+                        selectMode(item.modeId)
                         playTactileSound(activeTheme, 'special')
                       }}
-                      className="p-2.5 text-start bg-paper border border-border rounded-[8px_4px_10px_4px] hover:border-ink hover:bg-highlight/30 transition-all cursor-pointer"
+                      className="min-h-[54px] rounded-2xl border border-border bg-surface px-3 py-2 text-start transition-colors hover:border-brand/40 cursor-pointer"
                     >
                       <span className="block text-xs font-bold text-ink">{item.title}</span>
-                      <span className="block text-[11px] text-ink-soft truncate font-normal">{item.text}</span>
+                      <span className="block truncate text-[11px] text-ink-soft">{item.text}</span>
                     </button>
                   ))}
                 </div>
@@ -493,69 +559,58 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             )}
           </div>
 
-          {/* Drafting Ruler Toolbar */}
-          <div className="v-ruler-toolbar p-3 border-t border-border flex flex-wrap items-center justify-between gap-2 rounded-b-[0px_0px_18px_8px]">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* Punctuation, Dictation & Keyboard Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/70 px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => insertAtCursor('\u200c')}
-                className="bg-surface text-ink border border-border px-3 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] shadow-soft hover:bg-highlight hover:border-ink transition-all cursor-pointer"
-                title="نیم‌فاصله استاندارد فارسی"
+                className="v-chip min-h-[38px] px-3 text-xs font-bold text-brand"
+                title="درج نیم‌فاصله استاندارد"
               >
-                [نیم‌فاصله]
+                نیم‌فاصله
               </button>
-              <button
-                type="button"
-                onClick={() => insertAtCursor('«»')}
-                className="bg-surface text-ink border border-border px-2.5 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] shadow-soft hover:bg-highlight hover:border-ink cursor-pointer"
-              >
-                « »
-              </button>
-              <button
-                type="button"
-                onClick={() => insertAtCursor('،')}
-                className="bg-surface text-ink border border-border px-2.5 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] shadow-soft hover:bg-highlight hover:border-ink cursor-pointer"
-              >
-                ،
-              </button>
-              <button
-                type="button"
-                onClick={() => insertAtCursor('؛')}
-                className="bg-surface text-ink border border-border px-2.5 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] shadow-soft hover:bg-highlight hover:border-ink cursor-pointer"
-              >
-                ؛
-              </button>
-              <button
-                type="button"
-                onClick={() => insertAtCursor('؟')}
-                className="bg-surface text-ink border border-border px-2.5 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] shadow-soft hover:bg-highlight hover:border-ink cursor-pointer"
-              >
-                ؟
-              </button>
-              <button
-                type="button"
-                onClick={() => insertAtCursor('.')}
-                className="bg-surface text-ink border border-border px-2.5 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] shadow-soft hover:bg-highlight hover:border-ink cursor-pointer"
-              >
-                .
-              </button>
+              {['«»', '،', '؛', '؟', '.'].map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  onClick={() => insertAtCursor(sym)}
+                  className="v-chip min-h-[38px] min-w-[38px] px-2.5 text-xs font-bold"
+                >
+                  {sym}
+                </button>
+              ))}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {dictation.supported && (
                 <button
                   type="button"
                   onClick={toggleDictation}
-                  className={`border px-3 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] flex items-center gap-1.5 cursor-pointer shadow-soft ${
-                    dictation.listening
-                      ? 'bg-brand text-white border-brand animate-pulse'
-                      : 'bg-surface text-ink border-border hover:border-ink'
+                  disabled={dictation.transcribing}
+                  className={`v-chip min-h-[40px] px-3.5 text-xs ${
+                    dictation.listening ? 'v-chip-active' : ''
                   }`}
                 >
-                  <MicGlyph size={14} />
-                  <span>{dictation.listening ? 'در حال ضبط…' : 'تقریر'}</span>
+                  <MicGlyph size={15} />
+                  <span>
+                    {dictation.transcribing
+                      ? 'در حال نوشتن…'
+                      : dictation.listening
+                      ? 'توقف گفتار'
+                      : 'گفتار به متن'}
+                  </span>
                 </button>
               )}
+
+              <Link
+                href="/settings#dictation"
+                className="v-chip min-h-[40px] px-2.5 text-xs"
+                title="تنظیمات گفتار به متن و مدل فارسی"
+                aria-label="تنظیمات گفتار به متن"
+              >
+                <SlidersGlyph size={14} />
+              </Link>
 
               <button
                 type="button"
@@ -563,22 +618,39 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                   setShowKeyboard(!showKeyboard)
                   playTactileSound(activeTheme, 'special')
                 }}
-                className={`border px-3 py-1 text-xs font-bold rounded-[6px_3px_8px_3px] flex items-center gap-1.5 cursor-pointer shadow-soft ${
-                  showKeyboard
-                    ? 'bg-ink text-paper border-ink'
-                    : 'bg-surface text-ink border-border hover:border-ink'
-                }`}
+                className={`v-chip min-h-[40px] px-3 text-xs ${showKeyboard ? 'v-chip-active' : ''}`}
               >
-                <span>⌨️</span>
+                <KeyboardGlyph size={15} />
                 <span>{showKeyboard ? 'بستن' : 'کیبورد'}</span>
               </button>
             </div>
           </div>
 
-          {/* Virtual Keyboard */}
+          {/* Quick Auto-Polish Toggle Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-[11px] text-ink-soft">
+            <span>موتور گفتار: {dictationEngineShortLabel(settings.dictationEngine)}</span>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.dictationAutoPolish)}
+                onChange={(e) =>
+                  saveSettings({ ...settings, dictationAutoPolish: e.target.checked })
+                }
+                className="h-4 w-4 accent-brand"
+              />
+              <span className="font-medium text-ink">ویرایش خودکار پس از پایان گفتار</span>
+            </label>
+          </div>
+
           {showKeyboard && (
-            <div className="p-3 border-t border-border bg-paper">
+            <div className="border-t border-border p-3">
               <PersianKeyboard
+                activeModeId={modeId}
+                onSelectMode={selectMode}
+                onQuickEdit={() => void handleEdit()}
+                onToggleDictation={dictation.supported ? toggleDictation : undefined}
+                dictationListening={dictation.listening}
+                busy={busy}
                 onInsert={insertAtCursor}
                 onBackspace={backspaceAtCursor}
                 onHalfSpace={() => insertAtCursor('\u200c')}
@@ -589,48 +661,31 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
           )}
         </section>
 
-        {/* Panel 2: Refined Output Desk */}
-        <section className="flex flex-col gap-4">
-          {/* Master Action Button */}
+        {/* Output Panel */}
+        <section className="flex flex-col gap-3.5">
           <button
             type="button"
-            onClick={handleEdit}
+            onClick={() => void handleEdit()}
             disabled={busy || !input.trim()}
-            className="v-seal-master w-full justify-center text-base sm:text-lg"
+            className="v-btn-primary min-h-[52px] w-full text-base"
           >
-            {busy ? (
-              <>
-                <Star size={20} className="animate-spin text-highlight" />
-                <span>در حال پیرایش متن…</span>
-              </>
-            ) : (
-              <>
-                <span>✎</span>
-                <span>مهر و پیرایش متن ({mode.label})</span>
-                <span className="hidden sm:inline-block mr-2 text-xs bg-black/20 text-white px-2 py-0.5 rounded-[4px] font-mono">
-                  ⌘↵
-                </span>
-              </>
-            )}
+            <EditGlyph size={18} />
+            <span>
+              {busy ? 'در حال پیرایش متن…' : `ویرایش و پیرایش (${mode.label})`}
+            </span>
           </button>
 
-          {/* Refined Master Card */}
-          <div ref={resultRef} className="v-card min-h-[340px] flex flex-col justify-between relative">
-            <div className="sketch-tape" aria-hidden="true" />
-
+          <div ref={resultRef} className="glass-inset flex min-h-[340px] flex-col justify-between overflow-hidden">
             {result ? (
-              <div className="flex flex-col h-full">
-                {/* Result Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border bg-paper/60 rounded-t-[14px_6px_0px_0px]">
+              <div className="flex h-full flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
                   <div className="flex items-center gap-2">
-                    <span className="sketch-bracket text-sm">[</span>
-                    <span className="font-bold text-sm text-ink">نسخهٔ پیراسته</span>
-                    <span className="sketch-bracket text-sm">]</span>
-                    <span className="sketch-highlight text-xs font-bold">
+                    <h2 className="text-sm font-bold text-ink">نسخهٔ پیراسته</h2>
+                    <span className="rounded-full bg-highlight px-2.5 py-0.5 text-xs font-bold text-brand">
                       {mode.label}
                     </span>
-                    <span className="text-xs text-ink-soft">
-                      ({faNum(result.changed)} دگرگونی)
+                    <span className="text-xs text-ink-soft tabular-nums">
+                      {faNum(result.changed)} تغییر
                     </span>
                   </div>
 
@@ -640,33 +695,30 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                       setShowDiff(!showDiff)
                       playTactileSound(activeTheme, 'tap')
                     }}
-                    className={`v-btn-ghost text-xs px-2.5 py-1 ${
-                      showDiff ? 'bg-highlight border-ink font-extrabold' : ''
-                    }`}
+                    className={`v-chip min-h-[36px] px-3 text-xs ${showDiff ? 'v-chip-active' : ''}`}
                   >
-                    {showDiff ? 'متن یکدست' : 'نمایش خط‌خوردگی‌ها'}
+                    {showDiff ? 'متن یکدست' : 'نمایش تغییرات'}
                   </button>
                 </div>
 
-                {/* Result Text */}
-                <div className="p-5 flex-1 min-h-[200px]">
+                <div className="min-h-[200px] flex-1 p-5">
                   {showDiff ? (
                     <DiffText original={input} modified={result.output} />
                   ) : (
-                    <p dir="rtl" className="whitespace-pre-wrap text-base sm:text-lg leading-relaxed font-bold text-ink select-text">
+                    <p
+                      dir="rtl"
+                      className="select-text whitespace-pre-wrap text-base font-medium leading-loose text-ink sm:text-lg"
+                    >
                       {result.output}
                     </p>
                   )}
 
                   {result.notes.length > 0 && (
-                    <div className="mt-4 pt-3 border-t border-border">
-                      <p className="text-xs font-bold text-accent mb-1.5 flex items-center gap-1">
-                        <span>✎</span> یادداشت‌های پیرایشگر:
-                      </p>
+                    <div className="mt-4 border-t border-border pt-3">
                       <ul className="space-y-1">
                         {result.notes.map((n, i) => (
-                          <li key={i} className="text-xs text-ink-soft flex items-start gap-1.5 font-normal">
-                            <span className="text-brand font-bold">·</span>
+                          <li key={i} className="flex items-start gap-2 text-xs text-ink-soft">
+                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
                             <span>{n}</span>
                           </li>
                         ))}
@@ -675,46 +727,44 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                   )}
                 </div>
 
-                {/* Action Buttons Ribbon */}
-                <div className="flex flex-wrap items-center gap-2 p-3 border-t border-border bg-paper/60">
+                <div className="flex flex-wrap items-center gap-2 border-t border-border bg-surface/70 p-3">
                   <button
                     type="button"
                     onClick={handleCopy}
-                    className="v-btn-ghost flex-1 py-2 text-xs font-bold flex items-center justify-center gap-1.5"
+                    className="v-btn-primary min-h-[42px] flex-1 text-xs"
                   >
-                    {copied ? <CheckGlyph size={15} className="text-success" /> : <CopyGlyph size={15} />}
-                    <span>{copied ? 'رونویسی شد!' : 'رونویسی (کپی)'}</span>
-                    <span className="hidden sm:inline-block text-[10px] opacity-60 font-mono">⌘⇧C</span>
+                    {copied ? <CheckGlyph size={15} /> : <CopyGlyph size={15} />}
+                    <span>{copied ? 'کپی شد' : 'کپی متن'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleSave}
-                    className="v-btn-ghost flex-1 py-2 text-xs font-bold flex items-center justify-center gap-1.5"
+                    className="v-btn-ghost min-h-[42px] flex-1 text-xs"
                   >
                     {saved ? <CheckGlyph size={15} className="text-success" /> : <SaveGlyph size={15} />}
-                    <span>{saved ? 'ثبت شد!' : 'ثبت در دفترچه'}</span>
+                    <span>{saved ? 'ذخیره شد' : 'ذخیره'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleShare}
-                    className="v-btn-ghost py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5"
-                    title="فرستادن به پیام‌رسان‌ها"
+                    className="v-btn-ghost min-h-[42px] px-3.5 text-xs"
+                    aria-label="اشتراک‌گذاری"
                   >
                     <ShareGlyph size={15} />
                     <span className="hidden sm:inline">ارسال</span>
                   </button>
                 </div>
 
-                {/* Fast Re-Style Ribbon */}
-                <div className="p-3 bg-highlight/30 border-t border-border flex flex-wrap items-center gap-2 text-xs font-bold rounded-b-[0px_0px_18px_8px]">
-                  <span className="text-ink-soft">پیرایش سریع به لحنی دیگر:</span>
+                {/* Quick Re-Style Row */}
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-3.5 py-2.5 text-xs">
+                  <span className="text-ink-soft">تغییر سریع لحن:</span>
                   {[
                     { id: 'rasmi', label: 'رسمی' },
                     { id: 'edari', label: 'اداری' },
                     { id: 'hoghooghi', label: 'حقوقی' },
-                    { id: 'khodemani', label: 'خودمانی' },
+                    { id: 'khodmani', label: 'خودمانی' },
                     { id: 'divani', label: 'دیوانی' },
                   ]
                     .filter((s) => s.id !== modeId)
@@ -723,11 +773,11 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                         key={s.id}
                         type="button"
                         onClick={() => {
-                          setModeId(s.id)
+                          selectMode(s.id)
                           playTactileSound(activeTheme, 'special')
-                          setTimeout(() => handleEdit(), 100)
+                          void handleEdit(s.id)
                         }}
-                        className="px-2.5 py-1 bg-surface text-ink border border-border rounded-[6px_3px_8px_3px] shadow-soft hover:bg-highlight hover:border-ink cursor-pointer font-bold"
+                        className="v-chip min-h-[34px] px-3 text-xs"
                       >
                         {s.label}
                       </button>
@@ -735,32 +785,21 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                 </div>
               </div>
             ) : busy && liveOutput ? (
-              <div className="p-6 flex flex-col items-center justify-center text-center h-full min-h-[300px]">
-                <span className="text-3xl mb-3">✎</span>
-                <p className="font-bold text-lg text-ink mb-2">در حال بازآفرینی متن بر برگه…</p>
-                <div className="w-full p-4 border border-border bg-paper rounded-[10px_5px_12px_6px] text-start shadow-soft">
-                  <p className="text-sm font-sans leading-relaxed text-ink font-medium">{liveOutput}</p>
-                </div>
+              <div className="flex h-full min-h-[300px] flex-col justify-center p-6">
+                <p className="mb-3 text-xs font-bold text-brand">در حال نگارش نسخهٔ پیراسته…</p>
+                <p dir="rtl" className="whitespace-pre-wrap text-base leading-loose text-ink">
+                  {liveOutput}
+                </p>
               </div>
             ) : (
-              <div className="p-8 flex flex-col items-center justify-center text-center h-full min-h-[300px]">
-                <div className="w-14 h-14 bg-highlight/60 border border-border rounded-[10px_5px_12px_6px] flex items-center justify-center text-xl font-bold shadow-soft mb-3 text-brand">
-                  ✎
-                </div>
-                <h3 className="font-bold text-lg text-ink mb-1.5">
-                  برگ دوم در انتظار متن شماست
-                </h3>
-                <p className="text-xs sm:text-sm text-ink-soft max-w-sm mb-4 leading-relaxed font-normal">
-                  متن خود را در برگ پیش‌نویس بنویسید و دکمهٔ «مهر و پیرایش متن» را بزنید تا نسخه پیراسته پدیدار شود.
+              <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 text-center">
+                <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-highlight text-brand">
+                  <Star size={22} />
+                </span>
+                <h3 className="text-base font-bold text-ink">نسخهٔ پیراسته اینجا نمایش داده می‌شود</h3>
+                <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-soft sm:text-sm">
+                  متن خود را بنویسید یا با دکمهٔ گفتار بخوانید، سپس «ویرایش و پیرایش» را بزنید.
                 </p>
-                <div className="flex flex-wrap justify-center gap-2">
-                  <span className="border border-border bg-paper px-2.5 py-1 text-xs text-ink-soft rounded-[6px_3px_8px_3px] shadow-soft">
-                    ✓ رفع غلط‌های املایی و تایپی
-                  </span>
-                  <span className="border border-border bg-paper px-2.5 py-1 text-xs text-ink-soft rounded-[6px_3px_8px_3px] shadow-soft">
-                    ✓ تنظیم نیم‌فاصله‌ها و ویرگول
-                  </span>
-                </div>
               </div>
             )}
           </div>
@@ -779,13 +818,13 @@ function DiffText({ original, modified }: { original: string; modified: string }
   )
   const tokens = modified.split(/(\s+)/)
   return (
-    <p dir="rtl" className="whitespace-pre-wrap text-base sm:text-lg leading-relaxed text-ink font-medium">
+    <p dir="rtl" className="whitespace-pre-wrap text-base leading-loose text-ink sm:text-lg">
       {tokens.map((token, idx) => {
         if (!token.trim()) return <span key={idx}>{token}</span>
         const cleanToken = token.trim().replace(/[.,!؟،؛]/g, '')
         const isChanged = !origTokens.has(cleanToken)
         return isChanged ? (
-          <mark key={idx} className="v-marginalia-diff-add not-italic">
+          <mark key={idx} className="v-diff-add not-italic">
             {token}
           </mark>
         ) : (
@@ -801,14 +840,6 @@ async function copyText(t: string): Promise<boolean> {
     await navigator.clipboard.writeText(t)
     return true
   } catch {
-    const ta = document.createElement('textarea')
-    ta.value = t
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    const ok = document.execCommand('copy')
-    ta.remove()
-    return ok
+    return false
   }
 }

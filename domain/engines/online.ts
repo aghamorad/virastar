@@ -1,48 +1,46 @@
-// The online editing engine — an OpenAI-compatible chat-completions client that
-// streams the rewrite in as it is generated. By default it talks to the hosted
-// Virastar proxy (`worker/`, which fronts Google Gemini and fails over to
-// Cloudflare Workers AI); power users can point it at any OpenAI-compatible
-// service (Ollama, etc.). The mode's `instruction` is the system prompt; the
-// user text is the message. If it fails, the caller falls back to the offline
-// rules, so the app never breaks.
+// The online editing engine — supports:
+// 1. Hosted Cloudflare Worker (default: Workers AI Llama 3.3 / Gemma 4 / Gemma 3 / Mistral)
+// 2. BYO Cloudflare Account ID + API Token (via Worker pass-through on Web or direct on Native)
+// 3. Direct Google Gemini API (user's free key)
+// 4. Direct Groq API (user's free key, Llama 3.3 70B / Qwen 3 32B)
+// 5. Local Mac / Desktop OpenAI-compatible server (oMLX, Ollama, LM Studio)
 
 import type { WritingMode } from '../modes'
 import { HARDENING_RULE, ONLINE_RULES, looksBroken, cleanOutput } from './editing'
 
-// Kept for the dataset scripts, which import the shared prompt from here.
 export { ONLINE_RULES, cleanOutput } from './editing'
 
 export interface OnlineOptions {
   endpoint: string
   model: string
-  /** Which worker backend to route to ('gemini' | 'workersai' | 'hf'). */
   backend?: string
-  /** User-provided Google Gemini API key (free tier) */
+  cloudflareAccountId?: string
+  cloudflareApiToken?: string
   geminiApiKey?: string
-  /** User-provided Groq API key (free tier) */
   groqApiKey?: string
-  /** Custom endpoint (e.g. http://localhost:11434/v1 for Ollama) */
   customEndpoint?: string
   customModel?: string
-  /** Called as streamed text arrives, so the UI can show the edit forming. */
-  onPartial?: (text: string) => void
+  /** Called with the accumulated streamed text so far (full string, not delta). */
+  onPartial?: (fullText: string) => void
 }
 
-// The hosted worker streams SSE deltas as `{ text }`; OpenAI-compatible
-// endpoints stream `{ choices: [{ delta: { content } }] }`. A few custom
-// endpoints ignore `stream` and answer JSON in one shot — handled separately.
-function sseDelta(obj: any): string {
+function stripThinking(value: string): string {
+  return value.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+}
+
+function sseDelta(obj: Record<string, unknown>): string {
   if (typeof obj?.text === 'string' && obj.text) return obj.text
-  return obj?.choices?.[0]?.delta?.content ?? ''
+  const choices = obj?.choices as Array<{ delta?: { content?: string } }> | undefined
+  return choices?.[0]?.delta?.content ?? ''
 }
 
-function parseSseLine(line: string): Record<string, any> | null {
+function parseSseLine(line: string): Record<string, unknown> | null {
   const t = line.trim()
   if (!t.startsWith('data:')) return null
   const payload = t.slice(5).trim()
   if (!payload || payload === '[DONE]') return null
   try {
-    return JSON.parse(payload)
+    return JSON.parse(payload) as Record<string, unknown>
   } catch {
     return null
   }
@@ -51,50 +49,52 @@ function parseSseLine(line: string): Record<string, any> | null {
 async function request(
   endpoint: string,
   body: unknown,
-  onPartial?: (text: string) => void,
+  extraHeaders: Record<string, string> = {},
+  onPartial?: (fullText: string) => void,
 ): Promise<string> {
   const controller = new AbortController()
-  // The worker must answer within this window; a stalled stream is caught by a
-  // separate per-chunk inactivity timer below.
-  const headTimer = window.setTimeout(() => controller.abort(), 30_000)
+  const headTimer = window.setTimeout(() => controller.abort(), 32_000)
   let res: Response
   try {
     res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body),
       signal: controller.signal,
     })
   } finally {
     window.clearTimeout(headTimer)
   }
-  if (!res.ok) throw new Error(`online engine returned ${res.status}`)
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '')
+    throw new Error(`سرور پاسخ ${res.status} داد${detail ? `: ${detail.slice(0, 120)}` : ''}`)
+  }
 
   const ctype = res.headers.get('content-type') ?? ''
   if (ctype.includes('application/json')) {
-    // A custom endpoint answered JSON without streaming.
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>
       output?: string
+      error?: string
     }
-    const out = data.choices?.[0]?.message?.content ?? data.output
-    if (!out || !out.trim()) throw new Error('online engine returned no text')
-    onPartial?.(out.trim())
-    return out.trim()
+    if (data.error) throw new Error(data.error)
+    const out = stripThinking(data.choices?.[0]?.message?.content ?? data.output ?? '')
+    if (!out) throw new Error('مدل متنی برنگرداند')
+    onPartial?.(out)
+    return out
   }
 
-  // Streaming body — our worker, or an OpenAI-compatible SSE endpoint.
-  if (!res.body) throw new Error('online engine returned no body')
+  if (!res.body) throw new Error('پاسخ سرور خالی بود')
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let text = ''
-  let inactivity = window.setTimeout(() => controller.abort(), 30_000)
+  let inactivity = window.setTimeout(() => controller.abort(), 32_000)
   const touch = () => {
     window.clearTimeout(inactivity)
-    inactivity = window.setTimeout(() => controller.abort(), 30_000)
+    inactivity = window.setTimeout(() => controller.abort(), 32_000)
   }
-  // Consume one SSE block (split on blank lines) and return what it added.
+
   const consume = (block: string): { delta: string; done: boolean; error?: string } => {
     let delta = ''
     for (const line of block.split('\n')) {
@@ -107,6 +107,7 @@ async function request(
     }
     return { delta, done: false }
   }
+
   try {
     for (;;) {
       let done: boolean
@@ -116,7 +117,9 @@ async function request(
         done = read.done
         value = read.value
       } catch (e) {
-        if (e instanceof DOMException && e.name === 'AbortError') throw new Error('online engine timed out')
+        if (e instanceof DOMException && e.name === 'AbortError') {
+          throw new Error('زمان انتظار سرور به پایان رسید')
+        }
         throw e
       }
       touch()
@@ -127,26 +130,26 @@ async function request(
         const block = buffer.slice(0, idx)
         buffer = buffer.slice(idx + 2)
         const parsed = consume(block)
-        if (parsed.error) throw new Error(`online engine: ${parsed.error}`)
+        if (parsed.error) throw new Error(parsed.error)
         if (parsed.delta) {
           text += parsed.delta
-          onPartial?.(text)
+          onPartial?.(stripThinking(text))
         }
-        if (parsed.done) return text.trim()
+        if (parsed.done) return stripThinking(text)
         idx = buffer.indexOf('\n\n')
       }
     }
     const tail = consume(buffer)
-    if (tail.error) throw new Error(`online engine: ${tail.error}`)
+    if (tail.error) throw new Error(tail.error)
     if (tail.delta) {
       text += tail.delta
-      onPartial?.(text)
+      onPartial?.(stripThinking(text))
     }
   } finally {
     window.clearTimeout(inactivity)
   }
-  const out = text.trim()
-  if (!out) throw new Error('online engine returned no text')
+  const out = stripThinking(text)
+  if (!out) throw new Error('مدل متنی برنگرداند')
   return out
 }
 
@@ -155,10 +158,10 @@ async function callGeminiDirect(
   mode: WritingMode,
   apiKey: string,
   modelName = 'gemini-2.5-flash',
-  onPartial?: (text: string) => void,
+  onPartial?: (fullText: string) => void,
 ): Promise<string> {
   const model = modelName.includes('gemini') ? modelName : 'gemini-2.5-flash'
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`
   const systemPrompt = `${mode.instruction}\n\n${ONLINE_RULES}`
   const userContent = `متن زیر را بدون هیچ توضیح اضافه، مقدمه یا گیومه، فقط به سبک «${mode.label}» بازنویسی کن:\n\n${input}`
 
@@ -166,25 +169,15 @@ async function callGeminiDirect(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemPrompt }],
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: userContent }],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: 2048,
-      },
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: 'user', parts: [{ text: userContent }] }],
+      generationConfig: { temperature: 0.3, maxOutputTokens: 2048 },
     }),
   })
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`خطای گوگل جمینی (${res.status}): ${detail.slice(0, 160)}`)
+    throw new Error(`خطای گوگل جمینی (${res.status}): ${detail.slice(0, 140)}`)
   }
 
   const data = (await res.json()) as {
@@ -201,12 +194,13 @@ async function callGroqDirect(
   input: string,
   mode: WritingMode,
   apiKey: string,
-  modelName = 'qwen-2.5-32b',
-  onPartial?: (text: string) => void,
+  modelName = 'llama-3.3-70b-versatile',
+  onPartial?: (fullText: string) => void,
 ): Promise<string> {
   const url = 'https://api.groq.com/openai/v1/chat/completions'
   const systemPrompt = `${mode.instruction}\n\n${ONLINE_RULES}`
   const userContent = `متن زیر را بدون هیچ توضیح اضافه، مقدمه یا گیومه، فقط به سبک «${mode.label}» بازنویسی کن:\n\n${input}`
+  const safeModel = !modelName || modelName === 'qwen-2.5-32b' ? 'llama-3.3-70b-versatile' : modelName
 
   const res = await fetch(url, {
     method: 'POST',
@@ -215,7 +209,7 @@ async function callGroqDirect(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: modelName || 'qwen-2.5-32b',
+      model: safeModel,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
@@ -227,14 +221,14 @@ async function callGroqDirect(
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`خطای Groq (${res.status}): ${detail.slice(0, 160)}`)
+    throw new Error(`خطای Groq (${res.status}): ${detail.slice(0, 140)}`)
   }
 
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>
   }
-  const text = data.choices?.[0]?.message?.content
-  if (!text || !text.trim()) throw new Error('Groq متنی برنگرداند')
+  const text = stripThinking(data.choices?.[0]?.message?.content ?? '')
+  if (!text) throw new Error('Groq متنی برنگرداند')
   const cleaned = cleanOutput(text)
   onPartial?.(cleaned)
   return cleaned
@@ -244,8 +238,8 @@ async function callCustomEndpoint(
   input: string,
   mode: WritingMode,
   endpoint: string,
-  modelName = 'qwen2.5:1.5b',
-  onPartial?: (text: string) => void,
+  modelName = 'gemma3:4b',
+  onPartial?: (fullText: string) => void,
 ): Promise<string> {
   const ep = endpoint.replace(/\/+$/, '')
   const url = ep.endsWith('/chat/completions') ? ep : `${ep}/chat/completions`
@@ -256,25 +250,27 @@ async function callCustomEndpoint(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: modelName || 'qwen2.5:1.5b',
+      model: modelName || 'gemma3:4b',
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
       ],
       temperature: 0.3,
+      // Prevent Qwen3.x on oMLX / LM Studio from returning empty content due to thinking budget
+      chat_template_kwargs: { enable_thinking: false },
     }),
   })
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
-    throw new Error(`خطای سرور محلی (${res.status}): ${detail.slice(0, 160)}`)
+    throw new Error(`خطای سرور محلی (${res.status}): ${detail.slice(0, 140)}`)
   }
 
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>
   }
-  const text = data.choices?.[0]?.message?.content
-  if (!text || !text.trim()) throw new Error('سرور محلی پاسخی نداد')
+  const text = stripThinking(data.choices?.[0]?.message?.content ?? '')
+  if (!text) throw new Error('سرور محلی پاسخی نداد')
   const cleaned = cleanOutput(text)
   onPartial?.(cleaned)
   return cleaned
@@ -285,28 +281,39 @@ export async function editOnline(
   mode: WritingMode,
   opts: OnlineOptions,
 ): Promise<string> {
-  // 1. If user provided a direct Gemini API key, use direct Google Gemini call
-  if (opts.geminiApiKey && opts.geminiApiKey.trim()) {
+  // 1. Explicit Direct Gemini API
+  if (opts.backend === 'direct-gemini' && opts.geminiApiKey?.trim()) {
     return callGeminiDirect(input, mode, opts.geminiApiKey.trim(), opts.model, opts.onPartial)
   }
 
-  // 2. If user provided a direct Groq API key, use Groq
-  if (opts.groqApiKey && opts.groqApiKey.trim()) {
+  // 2. Explicit Direct Groq API
+  if (opts.backend === 'direct-groq' && opts.groqApiKey?.trim()) {
     return callGroqDirect(input, mode, opts.groqApiKey.trim(), opts.model, opts.onPartial)
   }
 
-  // 3. If user provided a custom local endpoint (e.g. Ollama http://localhost:11434/v1)
-  if (opts.customEndpoint && opts.customEndpoint.trim()) {
+  // 3. Local Mac / Desktop server (oMLX, Ollama, LM Studio)
+  if (opts.backend === 'local-ollama' && opts.customEndpoint?.trim()) {
     return callCustomEndpoint(input, mode, opts.customEndpoint.trim(), opts.customModel, opts.onPartial)
   }
 
-  // 4. Default: Hosted Cloudflare Worker proxy
+  // 4. Cloudflare Worker (Hosted Workers AI, BYO Cloudflare Token pass-through, or Custom Worker)
   const endpoint = opts.endpoint.replace(/\/+$/, '')
   const system = `${mode.instruction}\n\n${ONLINE_RULES}`
   const userContent = `متن زیر را بدون هیچ توضیح اضافه، مقدمه یا گیومه، فقط به سبک «${mode.label}» بازنویسی کن:\n\n${input}`
+
+  const extraHeaders: Record<string, string> = {}
+  if (
+    opts.backend === 'byo-cloudflare' &&
+    opts.cloudflareAccountId?.trim() &&
+    opts.cloudflareApiToken?.trim()
+  ) {
+    extraHeaders['X-CF-Account-Id'] = opts.cloudflareAccountId.trim()
+    extraHeaders['X-CF-Api-Token'] = opts.cloudflareApiToken.trim()
+  }
+
   const body = {
-    model: opts.model || 'gemini-2.5-flash',
-    backend: opts.backend,
+    model: opts.model || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    backend: opts.backend === 'gemini' ? 'gemini' : 'workersai',
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: userContent },
@@ -315,12 +322,10 @@ export async function editOnline(
     stream: true,
   }
 
-  let out = await request(endpoint, body, opts.onPartial)
+  let out = await request(endpoint, body, extraHeaders, opts.onPartial)
   out = cleanOutput(out)
   if (!looksBroken(out, input, mode)) return out
 
-  // The model dodged the task (echoed instructions / changed language). Retry
-  // once, more deterministically, framing the input as data to edit.
   const retry = await request(
     endpoint,
     {
@@ -328,9 +333,13 @@ export async function editOnline(
       temperature: 0.1,
       messages: [
         { role: 'system', content: `${system}\n\n${HARDENING_RULE}` },
-        { role: 'user', content: `متن بازنویسی شود:\n\n${input}\n\nفقط متن نهایی را بدون هیچ کلمه اضافه‌ای بنویس.` },
+        {
+          role: 'user',
+          content: `متن بازنویسی شود:\n\n${input}\n\nفقط متن نهایی را بدون هیچ کلمه اضافه‌ای بنویس.`,
+        },
       ],
     },
+    extraHeaders,
     opts.onPartial,
   )
   const cleanedRetry = cleanOutput(retry)

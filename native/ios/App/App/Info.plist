@@ -20,14 +20,25 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.aghamorad.virastar</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>virastar</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>برای دیکتهٔ گفتار به متن از میکروفون استفاده میکند؛ همهچیز روی همین دستگاه میماند.</string>
+	<string>ویراستار برای تبدیل گفتار فارسی شما به متن از میکروفون استفاده می‌کند.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>برای تبدیل گفتار به متن، گفتار شما روی سرورهای اپل پردازش میشود؛ خودتان میدانید که کدام متن دیکته میشود.</string>
+	<string>ویراستار برای تبدیل زندهٔ گفتار فارسی شما به متن از تشخیص گفتار سیستم استفاده می‌کند.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

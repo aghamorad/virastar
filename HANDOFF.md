@@ -1,3 +1,26 @@
+# Virastar v2.0.0 — Active Project Handoff (2026-11-30)
+
+## Objective
+Make Virastar (`aghamorad/virastar`) ready to ship across Web, Android, and iOS with:
+1. Cloudflare Workers AI as the #1 zero-setup default + BYO Cloudflare Account ID / API Token guided setup + verified public ONNX offline models (`Gemma 3 1B`, `Qwen 3 1.7B`, `Qwen 2.5 1.5B`, `Qwen 3 4B`, `Qwen 2.5 0.5B`) + local Mac server presets (`oMLX`, `Ollama`, `LM Studio`).
+2. Real system-wide mobile keyboards on **both** Android (`VirastarKeyboardService` `InputMethodService`) and iOS (`VirastarKeyboard` App Extension wired into `App.xcodeproj` and embedded in `PlugIns/VirastarKeyboard.appex`), each with a spacious **13-style selection box/screen**, live AI rewrite, 1-tap Undo, half-space (`نیم‌فاصله`), and Persian dictation.
+3. High-accuracy Persian dictation settings: Cloudflare Workers AI **Whisper Large v3 Turbo** (`POST /transcribe`), Google Gemini Audio, Groq Whisper, 100% offline **Whisper Small** (`onnx-community/whisper-small`), and repaired native iOS (`SFSpeechRecognizer`) & Android (`SpeechRecognizer` on main UI thread + `"recordAudio"` alias fix).
+4. **Hovering Multi-Sheet Liquid Glass** UI overhaul (Rule 15 / Housekeeper `0.38.7` sibling aesthetic in Persian Carmine Light + Obsidian-Maroon Dark + 6 more palettes), `PRODUCT.md` + `DESIGN.md`, `0 BAN / 0 WARN` anti-slop scan.
+
+## Verified Results & Key Paths
+- `PRODUCT.md`, `DESIGN.md` — visual & product truth.
+- `worker/src/index.ts` — upgraded Cloudflare Worker v2.0.0 (`GET /health`, `POST /` with universal Workers AI parser + BYO Cloudflare pass-through headers `X-CF-Account-Id`/`X-CF-Api-Token`, `POST /transcribe` with `@cf/openai/whisper-large-v3-turbo` + Gemini Audio fallback).
+- `domain/engine.ts`, `domain/engines/{online,browser,speech}.ts`, `hooks/{useSettings,useDictation,useWhisperStatus}.ts`, `services/nativeBridge.ts` — fixed 5 broken mode IDs (`shaeraneh`, `khodmani`, `taaroofi`, `pachelhkhor`, `naslezed`), fixed streaming duplication bug, replaced broken `401` HF ONNX repos with verified `200 OK` repos.
+- `native/android/app/src/main/java/com/aghamorad/virastar/{MainActivity,VirastarSpeechPlugin,VirastarBridgePlugin,VirastarKeyboardService}.java` + `res/xml/virastar_ime.xml` + `AndroidManifest.xml`.
+- `native/ios/App/App/{SceneDelegate,VirastarSpeechPlugin,VirastarBridgePlugin}.swift`, `native/ios/App/VirastarKeyboard/{KeyboardViewController.swift,Info.plist}`, `native/ios/App/App.xcodeproj/project.pbxproj` — verified clean `xcodebuild` (`App` + embedded `VirastarKeyboard.appex`).
+- `npm run typecheck`, `BASE_PATH=/virastar npm run build`, `npm run build`, `npx cap sync android`, `npx cap sync ios` — all green.
+
+## Open / Remaining User Action
+- **Redeploy Cloudflare Worker (`worker/`):** The live worker at `https://virastar-edit.kharkhan.workers.dev` currently runs the older deployed script (Llama 3.3 works live today, so default editing works immediately). To activate `/transcribe` (Whisper Large v3 Turbo), Gemma 4 26B / Gemma 3 12B, and BYO Cloudflare token pass-through on the hosted worker, run `npx wrangler login && npx wrangler deploy` inside `Virastar/worker` using the `kharkhan` Cloudflare account.
+- **Physical device tests:** Test the Android system keyboard & dictation on a real Android phone after GitHub Actions attaches `virastar.apk` to `v2.0.0`, and sideload/install the iOS app + `VirastarKeyboard` extension via Xcode onto an iPhone.
+
+---
+
 # Virastar-small v2 and future v3: mechanical training handoff
 
 This package prepares, trains, exports, and evaluates `virastar-small-v2`. The data and scripts have been prepared and dry-run through data staging. **No training, fusion, GGUF conversion, Ollama registration, or model evaluation was run while creating this package.**

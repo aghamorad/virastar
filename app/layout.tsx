@@ -36,7 +36,7 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  themeColor: '#f6efe1',
+  themeColor: '#efe7df',
   width: 'device-width',
   initialScale: 1,
   // Let the app paint under the notch/home indicator so the CSS safe-area

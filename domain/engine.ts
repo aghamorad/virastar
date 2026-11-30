@@ -1,9 +1,8 @@
-// The editor engine facade. A model picker in settings lets the user choose
-// where editing happens: an online model (Google Gemini, or a free Qwen served
-// by Cloudflare's Workers AI) with zero setup and no key near the user, or a
-// small Qwen model downloaded to the device for fully offline, private editing.
-// If the chosen engine fails, editing falls back to the deterministic Persian
-// rules, so the app never stops working.
+// The editor engine facade — Cloudflare Workers AI is the zero-setup #1 default,
+// alongside Bring-Your-Own Cloudflare Token (with plain-language setup guide),
+// 1-Click Personal Worker, Direct Gemini/Groq, Local Mac (oMLX / Ollama / LM Studio),
+// Verified On-Device Offline Models (Gemma 3 1B, Qwen 3 1.7B, Qwen 2.5 1.5B, Qwen 3 4B),
+// and instant deterministic Persian rules fallback.
 
 import { getMode } from './modes'
 import { editOffline, type OfflineResult } from './engines/offline'
@@ -15,48 +14,92 @@ import {
   LOCAL_MODELS,
   type LocalModelId,
 } from './engines/browser'
+import type { DictationEngineId } from './engines/speech'
 
 export type EngineKind = 'offline' | 'online'
+
+export interface CloudflareModelPreset {
+  id: string
+  label: string
+  note: string
+}
+
+export const CLOUDFLARE_MODEL_PRESETS: CloudflareModelPreset[] = [
+  {
+    id: '@cf/google/gemma-4-26b-a4b-it',
+    label: 'گوگل جما ۴ (Gemma 4 26B — بهترین نثر فارسی)',
+    note: 'کیفیت نگارش و درک لحن فوق‌العاده برای زبان فارسی روی کلودفلر.',
+  },
+  {
+    id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    label: 'لاما ۳.۳ ۷۰B (Llama 3.3 — پایدار و سریع)',
+    note: 'پاسخ‌گویی سریع و بسیار پایدار روی تمام گره‌های ابری کلودفلر.',
+  },
+  {
+    id: '@cf/google/gemma-3-12b-it',
+    label: 'گوگل جما ۳ (Gemma 3 12B — چابک و روان)',
+    note: 'سبک‌تر و سریع‌تر برای مکاتبات روزمره و کیبورد موبایل.',
+  },
+  {
+    id: '@cf/mistralai/mistral-small-3.1-24b-instruct',
+    label: 'میسترال اسمال ۳.۱ (Mistral 24B)',
+    note: 'گزینهٔ پشتیبان دقیق برای متون رسمی، اداری و دانشگاهی.',
+  },
+]
 
 export interface EngineSettings {
   engine: EngineKind
   endpoint: string
-  /** The worker model id for online editing (e.g. gemini-2.5-flash). */
+  /** Active online model id. */
   model: string
-  /** Which worker backend to route to: 'gemini' | 'workersai' | 'direct-gemini' | 'direct-groq' | 'local-ollama' | 'hf'. */
+  /** Backend route: 'workersai' | 'byo-cloudflare' | 'custom-worker' | 'gemini' | 'direct-gemini' | 'direct-groq' | 'local-ollama' | 'rules'. */
   backend?: string
-  /** The chosen local model, or '' for online-only. */
+  /** Chosen in-browser offline ONNX model, or '' for online/rules. */
   localModel?: LocalModelId | ''
-  /** Optional user-provided Google Gemini API key (free tier) */
+  /** User-provided Cloudflare Account ID + Workers AI API Token (free tier). */
+  cloudflareAccountId?: string
+  cloudflareApiToken?: string
+  cloudflareModel?: string
+  /** User-provided Google Gemini API key (free tier). */
   geminiApiKey?: string
-  /** Optional user-provided Groq API key (free tier) */
+  /** User-provided Groq API key (free tier). */
   groqApiKey?: string
-  /** Custom endpoint (e.g. http://localhost:11434/v1 for Ollama) */
+  /** Custom OpenAI-compatible local server (oMLX, Ollama, LM Studio). */
   customEndpoint?: string
   customModel?: string
+  /** Dictation (speech-to-text) preferences. */
+  dictationEngine?: DictationEngineId
+  dictationLanguage?: 'fa-IR' | 'fa-en'
+  dictationAutoNormalize?: boolean
+  dictationAutoPolish?: boolean
 }
 
-// The hosted edit server (Cloudflare Worker fronting Google Gemini + Workers
-// AI; see worker/README.md). A per-browser override can be set with
-// localStorage.setItem('virastar-server', 'https://<your>.workers.dev').
 export const HOSTED_ENDPOINT = 'https://virastar-edit.kharkhan.workers.dev'
 
 export const DEFAULT_SETTINGS: EngineSettings = {
   engine: 'online',
   endpoint: HOSTED_ENDPOINT,
-  model: 'gemini-2.5-flash',
-  backend: 'gemini',
+  model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  backend: 'workersai',
   localModel: '',
+  cloudflareAccountId: '',
+  cloudflareApiToken: '',
+  cloudflareModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
   geminiApiKey: '',
   groqApiKey: '',
-  customEndpoint: 'http://localhost:11434/v1',
-  customModel: 'qwen2.5:1.5b',
+  customEndpoint: 'http://localhost:8000/v1',
+  customModel: 'Qwen3.8-27B-4bit',
+  dictationEngine: 'whisper-cloud',
+  dictationLanguage: 'fa-IR',
+  dictationAutoNormalize: true,
+  dictationAutoPolish: false,
 }
 
 export interface ModelOption {
   id: string
   kind: 'online' | 'local' | 'rules'
   label: string
+  shortLabel: string
   description: string
   badge?: string
   backend?: string
@@ -65,32 +108,56 @@ export interface ModelOption {
   sizeMB?: number
 }
 
-// The settings dropdown. Order matters: the default (Gemini) is first.
+// Order matters: Cloudflare Workers AI (hosted, zero-setup) is #1 default.
 export const MODEL_OPTIONS: ModelOption[] = [
+  {
+    id: 'online-cloudflare',
+    kind: 'online',
+    label: 'کلودفلر ویراستار (پیش‌فرض — بدون نیاز به کلید و تنظیم)',
+    shortLabel: 'کلودفلر ویراستار',
+    description:
+      'بهترین و پایدارترین حالت برای شروع فوری روی آیفون، اندروید و وب؛ از سرور ابری ویراستار روی Cloudflare Workers AI استفاده می‌کند.',
+    badge: 'پیش‌فرض',
+    backend: 'workersai',
+    model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  },
+  {
+    id: 'byo-cloudflare',
+    kind: 'online',
+    label: 'کلید اختصاصی Cloudflare شما (رایگان — سهمیه شخصی روزانه)',
+    shortLabel: 'کلید کلودفلر شما',
+    description:
+      'با وارد کردن Account ID و API Token رایگان کلودفلر، سهمیه مستقل روزانه (۱۰٬۰۰۰ نورون رایگان برای ویرایش + دیکتهٔ Whisper) فقط برای خودتان دارید.',
+    badge: 'پیشنهادی (شخصی)',
+    backend: 'byo-cloudflare',
+    model: '@cf/google/gemma-4-26b-a4b-it',
+  },
+  {
+    id: 'custom-worker',
+    kind: 'online',
+    label: 'سرور اختصاصی Cloudflare Worker شما (ساخت با ۱ کلیک)',
+    shortLabel: 'Worker اختصاصی',
+    description:
+      'یک نسخهٔ مستقل از سرور ویراستار روی حساب کلودفلر خودتان بسازید؛ بدون کدنویسی و با آدرس اختصاصی.',
+    badge: '۱ کلیک',
+    backend: 'custom-worker',
+    model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  },
   {
     id: 'online-gemini',
     kind: 'online',
-    label: 'گوگل جمینی (پیش‌فرض سرور — سازگار با تمام دستگاه‌ها)',
-    description: 'بهترین کیفیت و لحن فارسی؛ ایده‌آل برای آیفون، اندروید و مک بدون نیاز به دانلود یا کلید.',
-    badge: 'پیش‌فرض (همه دستگاه‌ها)',
+    label: 'گوگل جمینی از طریق سرور ویراستار',
+    shortLabel: 'جمینی سرور',
+    description: 'درخواست را ابتدا به گوگل جمینی روی سرور می‌فرستد و در صورت شلوغی به کلودفلر سوییچ می‌کند.',
     backend: 'gemini',
     model: 'gemini-2.5-flash',
   },
   {
-    id: 'online-qwen',
-    kind: 'online',
-    label: 'قوِن آنلاین (رایگان Cloudflare — بدون مصرف رم گوشی)',
-    description: 'فارسیِ قوی و بدون نیاز به کلید از طریق سرور کلودفلر Workers AI.',
-    badge: 'رایگان ابری',
-    backend: 'workersai',
-    model: '@cf/qwen/qwen2.5-7b-instruct',
-  },
-  {
     id: 'direct-gemini',
     kind: 'online',
-    label: 'کلید اختصاصی Google Gemini (پیشنهادی — رایگان)',
-    description: 'اتصال مستقیم و پرسرعت به حساب AI Studio شما؛ روزانه ۱۵۰۰ ویرایش رایگان روی موبایل و مک بدون مصرف باتری و رم.',
-    badge: 'پیشنهادی (موبایل و مک)',
+    label: 'کلید اختصاصی Google Gemini (رایگان)',
+    shortLabel: 'جمینی مستقیم',
+    description: 'اتصال مستقیم به حساب Google AI Studio شما (روزانه ۱۵۰۰ ویرایش + تبدیل گفتار فارسی).',
     backend: 'direct-gemini',
     model: 'gemini-2.5-flash',
   },
@@ -98,97 +165,116 @@ export const MODEL_OPTIONS: ModelOption[] = [
     id: 'direct-groq',
     kind: 'online',
     label: 'کلید اختصاصی Groq (فوق‌سریع — رایگان)',
-    description: 'مدل Qwen 2.5 32B با سرعت برق‌آسا (۳۰۰ کلمه بر ثانیه) روی سرورهای ابری Groq بدون مصرف حافظه دستگاه.',
-    badge: 'فوق‌سریع',
+    shortLabel: 'Groq سریع',
+    description: 'اجرای Llama 3.3 70B و Whisper Large v3 با سرعت برق‌آسا روی سرورهای Groq.',
     backend: 'direct-groq',
-    model: 'qwen-2.5-32b',
-  },
-  {
-    id: 'custom-worker',
-    kind: 'online',
-    label: 'سرور اختصاصی Cloudflare شما (رایگان با ۱ کلیک)',
-    description: 'استفاده از Worker اختصاصی خودتان روی سرورهای ابری کلودفلر؛ با دکمه ساخت خودکار و بدون نیاز به برنامه‌نویسی.',
-    badge: 'سرور شخصی',
-    backend: 'custom-worker',
-    model: 'gemini-2.5-flash',
+    model: 'llama-3.3-70b-versatile',
   },
   {
     id: 'local-ollama',
     kind: 'online',
-    label: 'سرور محلی Ollama (مخصوص مک و کامپیوتر)',
-    description: 'اجرای ۱۰۰٪ آفلاین روی پردازنده Apple Silicon مک با دستور ollama run qwen2.5:1.5b.',
-    badge: 'مخصوص مک',
+    label: 'مدل محلی مک / کامپیوتر (oMLX / Ollama / LM Studio)',
+    shortLabel: 'سرور محلی مک',
+    description: 'اجرای ۱۰۰٪ آفلاین روی مک‌بوک با oMLX، Ollama (مثلاً gemma3:4b) یا LM Studio.',
+    badge: 'آفلاین مک',
     backend: 'local-ollama',
-    model: 'qwen2.5:1.5b',
+    model: 'Qwen3.8-27B-4bit',
   },
   {
-    id: 'local-qwen-0.5b',
+    id: 'local-gemma-3-1b',
     kind: 'local',
-    label: 'قوِن درون مرورگر فوق‌سبک (۰.۵B — ویژه موبایل و تبلت)',
-    description: 'حدود ۳۸۰ مگابایت دانلود در کش مرورگر؛ کاملاً آفلاین و بهینه برای گوشی‌های آیفون و اندروید.',
-    badge: 'آفلاین سبک',
-    localModel: 'qwen-0.5b',
-    sizeMB: LOCAL_MODELS['qwen-0.5b'].sizeMB,
+    label: 'آفلاین روی دستگاه: گوگل جما ۳ (Gemma 3 1B — ۷۲۰ مگابایت)',
+    shortLabel: 'آفلاین Gemma 3',
+    description: 'بهترین فارسی در حجم سبک؛ یک‌بار دانلود می‌شود و بعد بدون اینترنت روی گوشی یا لپ‌تاپ کار می‌کند.',
+    badge: 'آفلاین پیشنهادی',
+    localModel: 'gemma-3-1b',
+    sizeMB: LOCAL_MODELS['gemma-3-1b'].sizeMB,
+  },
+  {
+    id: 'local-qwen3-1.7b',
+    kind: 'local',
+    label: 'آفلاین روی دستگاه: قوِن ۳ استاندارد (Qwen 3 1.7B — ۱.۴ گیگابایت)',
+    shortLabel: 'آفلاین Qwen 3',
+    description: 'درک قوی دستور زبان و تغییر لحن فارسی؛ مناسب لپ‌تاپ و گوشی‌های جدید.',
+    badge: 'آفلاین قوی',
+    localModel: 'qwen3-1.7b',
+    sizeMB: LOCAL_MODELS['qwen3-1.7b'].sizeMB,
   },
   {
     id: 'local-qwen-1.5b',
     kind: 'local',
-    label: 'قوِن درون مرورگر استاندارد (۱.۵B — مک و گوشی‌های قوی)',
-    description: 'حدود ۱ گیگابایت دانلود؛ آفلاین و خصوصی با کیفیت فارسی عالی روی همین دستگاه.',
-    badge: 'آفلاین متعادل',
+    label: 'آفلاین روی دستگاه: قوِن ۲.۵ استاندارد (1.5B — ۱.۲ گیگابایت)',
+    shortLabel: 'آفلاین Qwen 2.5',
+    description: 'تعادل خوب سرعت و حافظه؛ آفلاین کامل در مرورگر.',
     localModel: 'qwen-1.5b',
     sizeMB: LOCAL_MODELS['qwen-1.5b'].sizeMB,
   },
   {
-    id: 'local-qwen-3b',
+    id: 'local-qwen3-4b',
     kind: 'local',
-    label: 'قوِن درون مرورگر پیشرفته (۳B — کامپیوتر و مک)',
-    description: 'حدود ۱.۸ گیگابایت دانلود؛ بالاترین کیفیت آفلاین فارسی در مرورگر (پیشنهادی برای مک‌بوک و سیستم‌های قوی).',
-    badge: 'آفلاین سنگین',
-    localModel: 'qwen-3b',
-    sizeMB: LOCAL_MODELS['qwen-3b'].sizeMB,
+    label: 'آفلاین روی دستگاه: قوِن ۳ پیشرفته (Qwen 3 4B — ۲.۵ گیگابایت)',
+    shortLabel: 'آفلاین Qwen 4B',
+    description: 'بالاترین دقت آفلاین برای متون ادبی، حقوقی و دیوانی (ویژه مک، کامپیوتر و آیپد پرو).',
+    badge: 'آفلاین حرفه‌ای',
+    localModel: 'qwen3-4b',
+    sizeMB: LOCAL_MODELS['qwen3-4b'].sizeMB,
+  },
+  {
+    id: 'local-qwen-0.5b',
+    kind: 'local',
+    label: 'آفلاین روی دستگاه: قوِن فوق‌سبک (0.5B — ۳۸۰ مگابایت)',
+    shortLabel: 'آفلاین سبک',
+    description: 'کم‌حجم‌ترین مدل برای گوشی‌های با حافظه محدود؛ مناسب غلط‌گیری و اصلاح پایه.',
+    localModel: 'qwen-0.5b',
+    sizeMB: LOCAL_MODELS['qwen-0.5b'].sizeMB,
   },
   {
     id: 'rules',
     kind: 'rules',
-    label: 'فقط قواعد نگارشی (بدون هوش مصنوعی — صفر مگابایت)',
-    description: 'اصلاح سریع غلط‌های املایی و نیم‌فاصله با قواعد دستوری بدون اتصال اینترنت و بدون مصرف رم و باتری.',
+    label: 'فقط قواعد نگارشی فارسی (بدون هوش مصنوعی — صفر مگابایت)',
+    shortLabel: 'قواعد آفلاین',
+    description: 'اصلاح فوری نیم‌فاصله‌ها، غلط‌های رایج و نشانه‌گذاری بدون اینترنت و بدون مصرف باتری.',
   },
 ]
 
-/** Which dropdown option the current settings represent. */
 export function modelChoiceFromSettings(s: EngineSettings): string {
-  if (s.localModel && LOCAL_MODELS[s.localModel]) return `local-${s.localModel}`
-  if (s.engine === 'offline') return 'rules'
+  if (s.localModel && s.localModel in LOCAL_MODELS) return `local-${s.localModel}`
+  if (s.engine === 'offline' || s.backend === 'rules') return 'rules'
+  if (s.backend === 'byo-cloudflare') return 'byo-cloudflare'
+  if (s.backend === 'custom-worker') return 'custom-worker'
   if (s.backend === 'direct-gemini') return 'direct-gemini'
   if (s.backend === 'direct-groq') return 'direct-groq'
-  if (s.backend === 'custom-worker') return 'custom-worker'
   if (s.backend === 'local-ollama') return 'local-ollama'
-  if (s.backend === 'workersai') return 'online-qwen'
-  return 'online-gemini'
+  if (s.backend === 'gemini') return 'online-gemini'
+  return 'online-cloudflare'
 }
 
-/** Settings that put `id` into effect, keeping the user's endpoint and keys. */
 export function settingsForModelChoice(id: string, current: EngineSettings): EngineSettings {
   const option = MODEL_OPTIONS.find((o) => o.id === id) ?? MODEL_OPTIONS[0]
-  const base = {
+  const base: EngineSettings = {
     ...current,
-    engine: 'online' as EngineKind,
+    engine: 'online',
   }
-  if (option.kind === 'rules') return { ...base, engine: 'offline', model: '', backend: 'rules', localModel: '' }
-  if (option.kind === 'local') return { ...base, model: '', backend: 'gemini', localModel: option.localModel }
-  return { ...base, model: option.model ?? '', backend: option.backend ?? 'gemini', localModel: '' }
+  if (option.kind === 'rules') {
+    return { ...base, engine: 'offline', model: '', backend: 'rules', localModel: '' }
+  }
+  if (option.kind === 'local') {
+    return { ...base, model: '', backend: 'workersai', localModel: option.localModel }
+  }
+  const chosenModel =
+    option.id === 'byo-cloudflare' || option.id === 'online-cloudflare'
+      ? current.cloudflareModel || option.model || '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+      : option.model ?? ''
+  return { ...base, model: chosenModel, backend: option.backend ?? 'workersai', localModel: '' }
 }
 
 export interface EditResult {
   output: string
   changed: number
   engine: EngineKind
-  /** Tells the reader what actually happened — in Persian. */
   notes: string[]
 }
 
-/** A per-browser endpoint override, so the server URL can change without a rebuild. */
 function readServerOverride(): string | null {
   if (typeof localStorage === 'undefined') return null
   try {
@@ -203,13 +289,14 @@ export async function runEdit(
   input: string,
   modeId: string,
   settings: EngineSettings,
-  onPartial?: (text: string) => void,
+  onPartial?: (fullText: string) => void,
 ): Promise<EditResult> {
   const mode = getMode(modeId)
-  const localId = settings.localModel && LOCAL_MODELS[settings.localModel] ? settings.localModel : undefined
+  const localId =
+    settings.localModel && settings.localModel in LOCAL_MODELS ? settings.localModel : undefined
   let lastError: string | null = null
 
-  // 1. In-browser local model (Qwen 0.5B, 1.5B, 3B)
+  // 1. In-browser offline ONNX model
   if (localId && (isModelReady(localId) || wasModelInstalled(localId))) {
     try {
       const output = await editWithModel(input, mode, localId)
@@ -218,24 +305,34 @@ export async function runEdit(
         changed: countWordDiffs(input, output),
         engine: 'offline',
         notes: [
-          `«${mode.label}» با موتور محلی (${LOCAL_MODELS[localId].label || localId}) روی همین دستگاه انجام شد.`,
-          'کاملاً آفلاین و امن — هیچ متنی از دستگاه خارج نشد.',
+          `«${mode.label}» با مدل آفلاین ${LOCAL_MODELS[localId].label} روی همین دستگاه انجام شد.`,
+          'کاملاً آفلاین و خصوصی — هیچ متنی از دستگاه خارج نشد.',
         ],
       }
     } catch (err) {
-      console.error('Local model edit failed:', err)
       lastError = err instanceof Error ? err.message : String(err)
     }
   }
 
-  // 2. Online engine: Direct Gemini API, Direct Groq API, Local Ollama, or Virastar Cloud Worker
-  const endpoint = readServerOverride() ?? settings.endpoint
+  // 2. Online / Local-server AI engine
+  const endpoint =
+    settings.backend === 'custom-worker' && settings.endpoint?.trim()
+      ? settings.endpoint.trim()
+      : readServerOverride() ?? HOSTED_ENDPOINT
+
   if (settings.engine === 'online') {
     try {
+      const activeModel =
+        settings.backend === 'workersai' || settings.backend === 'byo-cloudflare'
+          ? settings.cloudflareModel || settings.model || '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+          : settings.model
+
       const output = await editOnline(input, mode, {
         endpoint,
-        model: settings.model,
+        model: activeModel,
         backend: settings.backend,
+        cloudflareAccountId: settings.cloudflareAccountId,
+        cloudflareApiToken: settings.cloudflareApiToken,
         geminiApiKey: settings.geminiApiKey,
         groqApiKey: settings.groqApiKey,
         customEndpoint: settings.backend === 'local-ollama' ? settings.customEndpoint : undefined,
@@ -243,18 +340,13 @@ export async function runEdit(
         onPartial,
       })
 
-      let engineDescription = 'هوش مصنوعی سرور ویراستار'
-      if (settings.backend === 'direct-gemini' || (settings.geminiApiKey && settings.geminiApiKey.trim())) {
-        engineDescription = 'گوگل جمینی مستقیم'
-      } else if (settings.backend === 'direct-groq' || (settings.groqApiKey && settings.groqApiKey.trim())) {
-        engineDescription = 'Groq فوق‌سریع'
-      } else if (settings.backend === 'local-ollama') {
-        engineDescription = 'سرور محلی Ollama'
-      } else if (settings.backend === 'workersai') {
-        engineDescription = 'قوِن کلودفلر'
-      } else if (settings.backend === 'custom-worker') {
-        engineDescription = 'سرور اختصاصی Cloudflare'
-      }
+      let engineDescription = 'کلودفلر ویراستار (Workers AI)'
+      if (settings.backend === 'byo-cloudflare') engineDescription = 'کلید اختصاصی کلودفلر شما'
+      else if (settings.backend === 'custom-worker') engineDescription = 'سرور اختصاصی Cloudflare شما'
+      else if (settings.backend === 'direct-gemini') engineDescription = 'گوگل جمینی مستقیم'
+      else if (settings.backend === 'direct-groq') engineDescription = 'Groq فوق‌سریع'
+      else if (settings.backend === 'local-ollama') engineDescription = 'سرور محلی کامپیوتر شما'
+      else if (settings.backend === 'gemini') engineDescription = 'گوگل جمینی (سرور ویراستار)'
 
       return {
         output,
@@ -262,24 +354,23 @@ export async function runEdit(
         engine: 'online',
         notes: [
           `«${mode.label}» با ${engineDescription} انجام شد.`,
-          'ویرایش هوشمند و لحن‌بندی با موفقیت انجام شد.',
+          'ساختار، لحن و نشانه‌گذاری متن بازآفرینی شد.',
         ],
       }
     } catch (err) {
-      console.error('Online edit failed:', err)
       lastError = err instanceof Error ? err.message : String(err)
     }
   }
 
-  // 3. Fallback: Fast deterministic rules
+  // 3. Always-works offline deterministic rules fallback
   const offline: OfflineResult = editOffline(input, mode)
   return {
     ...offline,
     engine: 'offline',
     notes: [
       lastError
-        ? `اتصال به هوش مصنوعی با خطا مواجه شد (${lastError})؛ ویرایش بر اساس قواعد دستوری سریع انجام شد.`
-        : 'ویرایش با قواعد دستوری و اصلاح املایی سریع انجام شد.',
+        ? `دسترسی به هوش مصنوعی ممکن نشد (${lastError})؛ ویرایش با قواعد نگارشی آفلاین انجام شد.`
+        : 'ویرایش با قواعد نگارشی و اصلاح نیم‌فاصله انجام شد.',
       ...offline.notes,
     ],
   }
