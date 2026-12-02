@@ -78,6 +78,7 @@ function formatSeconds(sec: number): string {
 }
 
 function dictationEngineShortLabel(engine?: string): string {
+  if (engine === 'auto' || !engine) return 'خودکار (هوشمند)'
   if (engine === 'device') return 'گفتار زندهٔ دستگاه'
   if (engine === 'whisper-offline') return 'ویسپر آفلاین'
   if (engine === 'gemini-audio') return 'جمینی صوتی'

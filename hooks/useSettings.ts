@@ -5,14 +5,14 @@ import { DEFAULT_SETTINGS, HOSTED_ENDPOINT, type EngineSettings } from '@/domain
 import { syncSettingsToNativeKeyboard } from '@/services/nativeBridge'
 
 // v3: Cloudflare Workers AI is the default engine, plus BYO Cloudflare Token,
-// verified ONNX offline models, and dictation preferences.
+// verified ONNX offline models, and smart Persian dictation preferences.
 const KEY = 'virastar-settings-v3'
 const LEGACY_KEY = 'virastar-settings-v2'
+const SYNC_EVENT = 'virastar-settings-change'
 
 function migrateLegacy(raw: string): Partial<EngineSettings> {
   try {
     const old = JSON.parse(raw) as Partial<EngineSettings>
-    // Preserve user keys/endpoints while upgrading default backend to Cloudflare Workers AI
     const migrated: Partial<EngineSettings> = {
       geminiApiKey: old.geminiApiKey || '',
       groqApiKey: old.groqApiKey || '',
@@ -34,29 +34,39 @@ function migrateLegacy(raw: string): Partial<EngineSettings> {
   }
 }
 
+function readStoredSettings(): EngineSettings {
+  if (typeof localStorage === 'undefined') return DEFAULT_SETTINGS
+  try {
+    const raw = localStorage.getItem(KEY)
+    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) }
+    const legacy = localStorage.getItem(LEGACY_KEY)
+    if (legacy) {
+      const merged = { ...DEFAULT_SETTINGS, ...migrateLegacy(legacy) }
+      localStorage.setItem(KEY, JSON.stringify(merged))
+      return merged
+    }
+  } catch {
+    /* ignore malformed storage */
+  }
+  return DEFAULT_SETTINGS
+}
+
 export function useSettings(): [EngineSettings, (s: EngineSettings) => void] {
   const [settings, setSettings] = useState<EngineSettings>(DEFAULT_SETTINGS)
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(KEY)
-      if (raw) {
-        const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) }
-        setSettings(merged)
-        syncSettingsToNativeKeyboard(merged)
-        return
-      }
-      const legacy = localStorage.getItem(LEGACY_KEY)
-      if (legacy) {
-        const merged = { ...DEFAULT_SETTINGS, ...migrateLegacy(legacy) }
-        setSettings(merged)
-        localStorage.setItem(KEY, JSON.stringify(merged))
-        syncSettingsToNativeKeyboard(merged)
-        return
-      }
-      syncSettingsToNativeKeyboard(DEFAULT_SETTINGS)
-    } catch {
-      /* ignore malformed storage */
+    const initial = readStoredSettings()
+    setSettings(initial)
+    syncSettingsToNativeKeyboard(initial)
+
+    const onSync = () => {
+      setSettings(readStoredSettings())
+    }
+    window.addEventListener(SYNC_EVENT, onSync)
+    window.addEventListener('storage', onSync)
+    return () => {
+      window.removeEventListener(SYNC_EVENT, onSync)
+      window.removeEventListener('storage', onSync)
     }
   }, [])
 
@@ -68,6 +78,7 @@ export function useSettings(): [EngineSettings, (s: EngineSettings) => void] {
     } catch {
       /* storage unavailable */
     }
+    window.dispatchEvent(new Event(SYNC_EVENT))
   }, [])
 
   return [settings, save]

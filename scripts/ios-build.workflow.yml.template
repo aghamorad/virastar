@@ -1,0 +1,82 @@
+name: Build iOS IPA
+
+# Builds an unsigned sideloadable ARM64 iOS IPA (Payload/App.app with embedded
+# VirastarKeyboard.appex) on GitHub's macOS runner and attaches `virastar.ipa`
+# to the GitHub Release right alongside `virastar.apk`.
+# Users install it onto an iPhone/iPad via AltStore, SideStore, Sideloadly,
+# ESign, or TrollStore (which signs the bundle with their own Apple ID).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Build the web export
+        run: npm run build
+
+      - name: Install native dependencies
+        working-directory: native
+        run: npm ci
+
+      - name: Sync web assets into the iOS project
+        working-directory: native
+        run: npx cap sync ios
+
+      - name: Build unsigned ARM64 iOS app and VirastarKeyboard extension
+        working-directory: native/ios/App
+        run: |
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ipa-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package virastar.ipa
+        working-directory: native/ios/App
+        run: |
+          APP_PATH="build/ipa-derived/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+          test -d "$APP_PATH/PlugIns/VirastarKeyboard.appex"
+          rm -rf build/ipa-stage
+          mkdir -p build/ipa-stage/Payload
+          cp -R "$APP_PATH" build/ipa-stage/Payload/Virastar.app
+          (cd build/ipa-stage && zip -qry /tmp/virastar.ipa Payload)
+          ls -lh /tmp/virastar.ipa
+
+      - name: Upload IPA as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: virastar-ipa
+          path: /tmp/virastar.ipa
+
+      - name: Attach IPA to the release
+        if: github.event_name == 'release'
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" /tmp/virastar.ipa --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

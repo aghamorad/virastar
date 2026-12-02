@@ -5,11 +5,40 @@
 // 4. 100% Offline In-Browser Whisper Small (`onnx-community/whisper-small` via transformers.js)
 
 export type DictationEngineId =
+  | 'auto'
   | 'whisper-cloud'
   | 'device'
   | 'whisper-offline'
   | 'gemini-audio'
   | 'groq-whisper'
+
+const workerTranscribeSupportCache = new Map<string, boolean>()
+
+/** Quietly checks whether a Worker endpoint exposes the v2 `/transcribe` route. */
+export async function probeWorkerTranscribeSupport(endpoint: string): Promise<boolean> {
+  const base = endpoint.replace(/\/+$/, '')
+  if (workerTranscribeSupportCache.has(base)) {
+    return workerTranscribeSupportCache.get(base)!
+  }
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 3500)
+  try {
+    const res = await fetch(`${base}/health`, { signal: controller.signal })
+    if (!res.ok) {
+      workerTranscribeSupportCache.set(base, false)
+      return false
+    }
+    const data = (await res.json()) as { transcribe?: boolean }
+    const ok = Boolean(data?.transcribe)
+    workerTranscribeSupportCache.set(base, ok)
+    return ok
+  } catch {
+    workerTranscribeSupportCache.set(base, false)
+    return false
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
 
 export interface TranscribeOptions {
   engine: DictationEngineId

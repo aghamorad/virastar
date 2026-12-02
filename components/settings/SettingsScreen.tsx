@@ -765,7 +765,7 @@ export function SettingsScreen() {
             </label>
             <select
               id="dictation-engine"
-              value={settings.dictationEngine ?? 'whisper-cloud'}
+              value={settings.dictationEngine ?? 'auto'}
               onChange={(e) =>
                 saveSettings({
                   ...settings,
@@ -774,8 +774,11 @@ export function SettingsScreen() {
               }
               className="v-field cursor-pointer text-sm font-semibold"
             >
+              <option value="auto">
+                خودکار هوشمند (پیشنهادی — ویسپر کلودفلر یا گفتار زندهٔ دستگاه)
+              </option>
               <option value="whisper-cloud">
-                ویسپر ابری کلودفلر — Whisper Large v3 Turbo (پیشنهادی، بهترین دقت فارسی)
+                ویسپر ابری کلودفلر — Whisper Large v3 Turbo (دقیق‌ترین فارسی)
               </option>
               <option value="device">
                 گفتار زندهٔ دستگاه — آیفون، اندروید و مرورگر (نمایش هم‌زمان کلمه‌ها)

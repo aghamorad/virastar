@@ -10,7 +10,11 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { HOSTED_ENDPOINT, type EngineSettings } from '@/domain/engine'
-import { transcribeAudioBlob, type DictationEngineId } from '@/domain/engines/speech'
+import {
+  probeWorkerTranscribeSupport,
+  transcribeAudioBlob,
+  type DictationEngineId,
+} from '@/domain/engines/speech'
 import { fixPunctuation, fixSpacing, fixZWNJ, normalizeChars } from '@/domain/persian'
 
 interface SpeechRecognitionEventLike {
@@ -430,9 +434,39 @@ export function useDictation(settings: EngineSettings) {
     onTranscriptRef.current = onTranscript
     onEndRef.current = onEnd ?? (() => {})
 
-    const chosenEngine = settingsRef.current.dictationEngine ?? 'whisper-cloud'
+    const s = settingsRef.current
+    const chosenEngine = s.dictationEngine ?? 'auto'
+
     if (chosenEngine === 'device') {
       startDeviceSpeech(session)
+      return
+    }
+
+    if (chosenEngine === 'auto') {
+      // If user has a direct Groq or Gemini key, prefer high-accuracy cloud audio
+      if (hasMediaRecorder() && s.groqApiKey?.trim()) {
+        void startAudioCapture(session, 'groq-whisper')
+        return
+      }
+      if (hasMediaRecorder() && s.geminiApiKey?.trim()) {
+        void startAudioCapture(session, 'gemini-audio')
+        return
+      }
+      const endpoint =
+        s.backend === 'custom-worker' && s.endpoint?.trim() ? s.endpoint.trim() : HOSTED_ENDPOINT
+      void probeWorkerTranscribeSupport(endpoint).then((supportsCloudWhisper) => {
+        if (sessionRef.current !== session) return
+        if (supportsCloudWhisper && hasMediaRecorder()) {
+          void startAudioCapture(session, 'whisper-cloud')
+        } else if (nativeRef.current !== null || createWebRecognition() !== null) {
+          startDeviceSpeech(session)
+        } else if (hasMediaRecorder()) {
+          void startAudioCapture(session, 'whisper-cloud')
+        } else {
+          setError('این مرورگر از تشخیص گفتار پشتیبانی نمی‌کند.')
+          onEndRef.current()
+        }
+      })
       return
     }
 

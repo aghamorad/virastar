@@ -89,7 +89,7 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   groqApiKey: '',
   customEndpoint: 'http://localhost:8000/v1',
   customModel: 'Qwen3.8-27B-4bit',
-  dictationEngine: 'whisper-cloud',
+  dictationEngine: 'auto',
   dictationLanguage: 'fa-IR',
   dictationAutoNormalize: true,
   dictationAutoPolish: false,

@@ -41,7 +41,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
       {/* Desktop: Hovering Multi-Sheet Liquid Glass (Separated Sidebar Rail + 14px Gap + Workspace Sheet) */}
       <div className="mx-auto flex min-h-dvh w-full max-w-[1380px] flex-col gap-3.5 px-3 pb-28 pt-3 sm:px-4 lg:flex-row lg:items-start lg:gap-[14px] lg:p-4">
         {/* Mobile Top Floating Glass Bar */}
-        <header className="glass-sheet flex items-center justify-between gap-2 px-3.5 py-2.5 lg:hidden">
+        <header className="glass-sheet relative z-30 flex items-center justify-between gap-2 px-3.5 py-2.5 lg:hidden">
           <Link
             href="/"
             className="flex min-h-[44px] items-center gap-2 rounded-full px-2 text-ink"
@@ -71,7 +71,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
         </header>
 
         {/* Desktop Hovering Right Sidebar Glass Sheet (RTL Start) */}
-        <aside className="glass-sheet sticky top-4 hidden w-[264px] shrink-0 flex-col justify-between p-4 lg:flex lg:min-h-[calc(100dvh-2rem)]">
+        <aside className="glass-sheet sticky top-4 z-30 hidden w-[264px] shrink-0 flex-col justify-between p-4 lg:flex lg:min-h-[calc(100dvh-2rem)]">
           <div className="space-y-6">
             {/* Brand Emblem */}
             <Link
