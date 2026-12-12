@@ -1,37 +1,48 @@
 /**
- * Is a newer ویراستار out?
+ * In-app self-update engine for ویراستار (75-Year-Old Rule).
  *
- * One question to GitHub, asked after the page has already painted. Nothing is
- * downloaded and nothing is installed — the answer only decides whether the
- * window mentions that a newer cut exists. A check that fails (offline, behind
- * a proxy that eats it, rate-limited on a shared IP) returns nothing at all,
- * because "could not tell" and "you are current" lead to the same silence.
- *
- * Kept free of React so the answer can be asked for from anywhere, and asked
- * once — see `pendingUpdate`.
+ * Quietly checks GitHub Releases after paint. When a newer release exists:
+ *  - Android app (Capacitor): downloads `virastar.apk` in-app via native
+ *    `VirastarUpdater` plugin, verifies SHA-256 when published, and launches
+ *    Android's native package installer directly (zero GitHub browser detour).
+ *  - Web / PWA: refreshes the Service Worker and reloads cleanly in-app.
+ *  - iOS sideloaded IPA: opens the 1-tap SideStore source URL (`sidestore.json`),
+ *    since iOS strictly forbids apps from replacing their own binary.
  */
 
 import pkg from '../package.json'
 
-/** The version this copy was built from. Bumped by the release, not by hand. */
 export const APP_VERSION: string = pkg.version
 
 export const REPO = 'aghamorad/virastar'
 export const RELEASES = `https://github.com/${REPO}/releases`
-/** Where a stale copy sends you: the newest release, whatever it turns out to be. */
 export const DOWNLOAD = `${RELEASES}/latest`
+export const SIDESTORE_SOURCE_URL =
+  `https://raw.githubusercontent.com/${REPO}/main/sidestore.json`
+export const SIDESTORE_INSTALL_URL =
+  `sidestore://source?url=${encodeURIComponent(SIDESTORE_SOURCE_URL)}`
 
-/** Long enough for a slow link, short enough that a dead one is not noticed. */
 const TIMEOUT = 9000
-
 const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹'
 
-/** "1.0.0" -> "۱.۰.۰" — a version is an identifier, but a Persian speaker reads it. */
+export interface ReleaseUpdateInfo {
+  version: string
+  releaseUrl: string
+  apkUrl: string
+  assetName: string
+  checksumsUrl: string
+}
+
+export interface InstallUpdateResult {
+  ok: boolean
+  message: string
+  needsPermission?: boolean
+}
+
 export function faVersion(version: string): string {
   return version.replace(/\d/g, (digit) => FA_DIGITS[Number(digit)])
 }
 
-/** "v1.2.10" -> [1, 2, 10]. Anything unparseable counts as zero. */
 export function parts(version: string): number[] {
   return String(version)
     .trim()
@@ -54,15 +65,20 @@ export function isNewer(candidate: string, mine: string): boolean {
   return false
 }
 
-/**
- * The tag of the newest release, bare ("1.0.1"), or "" when it could not be
- * read. GitHub's `releases/latest` already skips drafts and prereleases, which
- * is what is wanted: a release candidate is not something to wave at someone
- * who is simply using the app.
- */
-export async function latest(): Promise<string> {
-  // AbortController rather than AbortSignal.timeout: the latter is newer than
-  // some of the browsers and WebViews this ships into.
+export function detectRuntimePlatform(): 'android' | 'ios' | 'web' {
+  if (typeof window === 'undefined') return 'web'
+  const cap = (window as unknown as {
+    Capacitor?: { getPlatform?: () => string; isNativePlatform?: () => boolean }
+  }).Capacitor
+  if (cap?.isNativePlatform?.()) {
+    const p = cap.getPlatform?.()
+    if (p === 'android') return 'android'
+    if (p === 'ios') return 'ios'
+  }
+  return 'web'
+}
+
+export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT)
   try {
@@ -74,33 +90,140 @@ export async function latest(): Promise<string> {
         cache: 'no-store',
       },
     )
-    if (!response.ok) return ''
+    if (!response.ok) return null
     const payload = await response.json()
-    return String(payload?.tag_name ?? '')
+    const version = String(payload?.tag_name ?? '')
       .trim()
       .replace(/^v/i, '')
+    if (!version) return null
+
+    const assets: Array<{ name?: string; browser_download_url?: string }> =
+      Array.isArray(payload?.assets) ? payload.assets : []
+    let apkUrl = ''
+    let assetName = 'virastar.apk'
+    let checksumsUrl = ''
+    for (const a of assets) {
+      const name = String(a?.name ?? '')
+      const dl = String(a?.browser_download_url ?? '')
+      if (!name || !dl) continue
+      const low = name.toLowerCase()
+      if (low === 'sha256sums.txt' || low === 'checksums.txt') {
+        checksumsUrl = dl
+      } else if (low.endsWith('.apk')) {
+        apkUrl = dl
+        assetName = name
+      }
+    }
+
+    return {
+      version,
+      releaseUrl: String(payload?.html_url ?? DOWNLOAD),
+      apkUrl,
+      assetName,
+      checksumsUrl,
+    }
   } catch {
-    // Offline, throttled, blocked, JSON that is not JSON. All the same answer.
-    return ''
+    return null
   } finally {
     clearTimeout(timer)
   }
 }
 
-/** The newer release's number, or "" when there is none or no answer. */
+export async function latest(): Promise<string> {
+  const info = await latestReleaseInfo()
+  return info?.version ?? ''
+}
+
 export async function newerThanMine(mine: string = APP_VERSION): Promise<string> {
   const found = await latest()
   return found && isNewer(found, mine) ? found : ''
 }
 
-let pending: Promise<string> | null = null
+let pendingInfoPromise: Promise<ReleaseUpdateInfo | null> | null = null
 
-/**
- * The answer, asked for at most once per page load however many components are
- * interested. A promise rather than a value so two callers arriving during the
- * same request share it instead of racing.
- */
+export function pendingUpdateInfo(): Promise<ReleaseUpdateInfo | null> {
+  if (!pendingInfoPromise) {
+    pendingInfoPromise = latestReleaseInfo().then((info) =>
+      info && isNewer(info.version, APP_VERSION) ? info : null,
+    )
+  }
+  return pendingInfoPromise
+}
+
 export function pendingUpdate(): Promise<string> {
-  if (!pending) pending = newerThanMine()
-  return pending
+  return pendingUpdateInfo().then((info) => info?.version ?? '')
+}
+
+export async function installInAppUpdate(
+  info: ReleaseUpdateInfo,
+): Promise<InstallUpdateResult> {
+  const platform = detectRuntimePlatform()
+
+  if (platform === 'android') {
+    const cap = (window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          VirastarUpdater?: {
+            downloadAndInstall: (opts: {
+              apkUrl: string
+              checksumsUrl?: string
+              assetName?: string
+            }) => Promise<{ ok?: boolean; needsPermission?: boolean; message?: string }>
+          }
+        }
+      }
+    }).Capacitor
+    const plugin = cap?.Plugins?.VirastarUpdater
+    if (plugin && info.apkUrl) {
+      try {
+        const res = await plugin.downloadAndInstall({
+          apkUrl: info.apkUrl,
+          checksumsUrl: info.checksumsUrl,
+          assetName: info.assetName,
+        })
+        return {
+          ok: Boolean(res?.ok),
+          needsPermission: Boolean(res?.needsPermission),
+          message:
+            res?.message ||
+            'پنجرهٔ نصب نسخهٔ جدید باز شد؛ برای تکمیل، «نصب» را بزنید.',
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'دریافت نسخهٔ جدید انجام نشد. اتصال اینترنت را بررسی کنید.',
+        }
+      }
+    }
+  }
+
+  if (platform === 'ios') {
+    // iOS sandboxing forbids apps from replacing their own binary; SideStore
+    // handles 1-tap refresh from sidestore.json without opening GitHub.
+    window.location.href = SIDESTORE_INSTALL_URL
+    return {
+      ok: true,
+      message:
+        'در حال باز کردن SideStore برای به‌روزرسانی خودکار ویراستار… (اگر SideStore نصب نیست، از فایل IPA جدید استفاده کنید.)',
+    }
+  }
+
+  // Web / PWA: update Service Worker + clear stale caches and reload in place.
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations()
+      await Promise.all(regs.map((r) => r.update().catch(() => undefined)))
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys()
+      await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)))
+    }
+  } catch {
+    // Reload cleanly regardless
+  }
+  window.location.reload()
+  return { ok: true, message: 'در حال تازه‌سازی به نسخهٔ جدید ویراستار…' }
 }

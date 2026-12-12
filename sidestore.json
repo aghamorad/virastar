@@ -1,0 +1,29 @@
+{
+  "name": "Virastar (ویراستار)",
+  "identifier": "com.aghamorad.virastar.source",
+  "sourceURL": "https://raw.githubusercontent.com/aghamorad/virastar/main/sidestore.json",
+  "apps": [
+    {
+      "name": "ویراستار (Virastar)",
+      "bundleIdentifier": "com.aghamorad.virastar",
+      "developerName": "Morad Moazami",
+      "subtitle": "The beautiful Persian writing instrument — 11 styles, 1 real voice.",
+      "localizedDescription": "ویراستار — ابزار زیبا و دقیق ویرایش و آرایش متن فارسی با ۱۱ سبک نگارش، کیبورد فارسی هوشمند و دیکتهٔ صوتی.",
+      "iconURL": "https://raw.githubusercontent.com/aghamorad/virastar/main/public/icon-512.png",
+      "tintColor": "#B94A2C",
+      "downloadURL": "https://github.com/aghamorad/virastar/releases/download/v2.0.2/virastar.ipa",
+      "version": "2.0.2",
+      "versionDate": "2026-12-13",
+      "versionDescription": "Adds 1-click in-app self-update on Android, Web/PWA, and SideStore iOS.",
+      "versions": [
+        {
+          "version": "2.0.2",
+          "date": "2026-12-13",
+          "downloadURL": "https://github.com/aghamorad/virastar/releases/download/v2.0.2/virastar.ipa",
+          "minOSVersion": "16.0",
+          "localizedDescription": "Adds 1-click in-app self-update across Android, Web/PWA, and SideStore iOS."
+        }
+      ]
+    }
+  ]
+}

@@ -8,6 +8,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(VirastarSpeechPlugin.class);
         registerPlugin(VirastarBridgePlugin.class);
+        registerPlugin(VirastarUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
