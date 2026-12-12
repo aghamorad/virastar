@@ -30,14 +30,34 @@ import java.security.MessageDigest;
 @CapacitorPlugin(name = "VirastarUpdater")
 public class VirastarUpdaterPlugin extends Plugin {
 
+    private static boolean isAllowedReleaseUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        try {
+            URL u = new URL(raw);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
+            if ("github.com".equals(host)) {
+                return u.getPath() != null && u.getPath().startsWith("/aghamorad/virastar/releases/");
+            }
+            return host.equals("objects.githubusercontent.com")
+                || host.equals("release-assets.githubusercontent.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @PluginMethod
     public void downloadAndInstall(PluginCall call) {
         final String apkUrl = call.getString("apkUrl", "");
         final String checksumsUrl = call.getString("checksumsUrl", "");
         final String assetName = call.getString("assetName", "virastar.apk");
 
-        if (apkUrl == null || apkUrl.isEmpty()) {
-            call.reject("آدرس فایل نصبی یافت نشد.");
+        if (!isAllowedReleaseUrl(apkUrl)) {
+            call.reject("آدرس فایل نصبی معتبر نیست (فقط انتشارهای رسمی ویراستار مجاز هستند).");
+            return;
+        }
+        if (checksumsUrl != null && !checksumsUrl.isEmpty() && !isAllowedReleaseUrl(checksumsUrl)) {
+            call.reject("آدرس فایل بررسی امنیتی معتبر نیست.");
             return;
         }
 
@@ -53,13 +73,16 @@ public class VirastarUpdaterPlugin extends Plugin {
                 if (checksumsUrl != null && !checksumsUrl.isEmpty()) {
                     String sumsText = downloadText(checksumsUrl);
                     String expected = parseExpectedSha256(sumsText, assetName);
-                    if (expected != null && !expected.isEmpty()) {
-                        String actual = sha256Hex(apkFile);
-                        if (!expected.equalsIgnoreCase(actual)) {
-                            apkFile.delete();
-                            call.reject("فایل دریافتی در بررسی امنیتی SHA-256 تأیید نشد و حذف شد.");
-                            return;
-                        }
+                    if (expected == null || expected.isEmpty()) {
+                        apkFile.delete();
+                        call.reject("فایل بررسی امنیتی SHA-256 دریافت نشد؛ نصب متوقف شد.");
+                        return;
+                    }
+                    String actual = sha256Hex(apkFile);
+                    if (!expected.equalsIgnoreCase(actual)) {
+                        apkFile.delete();
+                        call.reject("فایل دریافتی در بررسی امنیتی SHA-256 تأیید نشد و حذف شد.");
+                        return;
                     }
                 }
 
