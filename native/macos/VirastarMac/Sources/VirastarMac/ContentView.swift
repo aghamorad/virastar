@@ -74,8 +74,11 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(14)
-        .frame(minWidth: 840, minHeight: 560)
+        .frame(minWidth: 960, minHeight: 600)
+        .ignoresSafeArea(.container, edges: .top)
+        .tint(NeyshaburPalette.accent(colorScheme))
         .environment(\.layoutDirection, .rightToLeft)
+        .environment(\.font, VirastarFont.regular(13.5))
         .sheet(isPresented: Binding(get: { !onboardingDone }, set: { if !$0 { onboardingDone = true } })) {
             onboardingSheet
         }
@@ -180,16 +183,16 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
 
-                HStack {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(prefs.activeModelLabel())
-                        .font(.caption2)
+                        .font(VirastarFont.medium(11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Spacer()
                     Text("Made by Morad")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(VirastarFont.regular(10.5))
+                        .foregroundStyle(.tertiary)
                 }
+                .padding(.horizontal, 4)
             }
         }
         .padding(16)
@@ -198,6 +201,7 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1)
         )
+        .shadow(color: NeyshaburPalette.sheetShadow(colorScheme), radius: 22, x: 0, y: 12)
     }
 
     // MARK: - Floating Workspace Glass Sheet (26pt continuous radius)
@@ -242,6 +246,7 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1)
         )
+        .shadow(color: NeyshaburPalette.sheetShadow(colorScheme), radius: 24, x: 0, y: 14)
     }
 
     private var editorContent: some View {
@@ -793,20 +798,33 @@ struct ContentView: View {
     private var settingsContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
+                HStack(spacing: 8) {
                     Text("تنظیمات")
-                        .font(.custom("Avenir Next", size: 22).weight(.bold))
+                        .font(VirastarFont.extrabold(22))
                     Spacer()
-                    Button("بررسی به‌روزرسانی") {
+                    Button {
                         Task { await updater.checkQuietly() }
+                    } label: {
+                        Text("بررسی به‌روزرسانی")
+                            .font(VirastarFont.semibold(12))
+                            .padding(.horizontal, 12)
+                            .frame(height: 30)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: Capsule())
+                            .overlay(Capsule().strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    Button("راهنمای شروع") {
+                    .buttonStyle(.plain)
+
+                    Button {
                         onboardingDone = false
+                    } label: {
+                        Text("راهنمای شروع")
+                            .font(VirastarFont.semibold(12))
+                            .padding(.horizontal, 12)
+                            .frame(height: 30)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: Capsule())
+                            .overlay(Capsule().strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
 
                 // AI Provider, Model & API Key Configuration
@@ -913,21 +931,31 @@ struct ContentView: View {
                         }
 
                         HStack(spacing: 10) {
-                            Button(testingConnection ? "در حال آزمایش…" : "آزمایش اتصال") {
+                            Button {
                                 Task {
                                     testingConnection = true
                                     connectionStatus = await VirastarClient.testConnection(config: prefs.data)
                                     testingConnection = false
                                 }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "bolt.horizontal.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                    Text(testingConnection ? "در حال آزمایش…" : "آزمایش اتصال")
+                                        .font(VirastarFont.bold(12.5))
+                                }
+                                .padding(.horizontal, 16)
+                                .frame(height: 34)
+                                .foregroundStyle(NeyshaburPalette.accentInk(colorScheme))
+                                .background(NeyshaburPalette.accent(colorScheme), in: Capsule())
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
                             .disabled(testingConnection)
 
                             if let status = connectionStatus {
                                 Text(status.message)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(status.ok ? NeyshaburPalette.accent(colorScheme) : Color(red: 0.78, green: 0.22, blue: 0.26))
+                                    .font(VirastarFont.semibold(12))
+                                    .foregroundStyle(status.ok ? NeyshaburPalette.accent(colorScheme) : Color(red: 0.90, green: 0.36, blue: 0.40))
                             }
                         }
                     }
@@ -941,17 +969,30 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("واژه‌نامهٔ من (واژه‌های قفل‌شده)")
                         .font(.subheadline.weight(.bold))
-                    HStack {
-                        TextField("نام خاص یا اصطلاح…", text: $newGlossaryTerm)
-                            .textFieldStyle(.roundedBorder)
+                    HStack(spacing: 8) {
+                        TextField("مثلاً: ویراستار، هیلتی، کاشانهٔ صالح…", text: $newGlossaryTerm)
+                            .textFieldStyle(.plain)
+                            .font(VirastarFont.regular(13))
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: Capsule())
+                            .overlay(Capsule().strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1))
                             .onSubmit {
                                 prefs.addGlossaryTerm(newGlossaryTerm)
                                 newGlossaryTerm = ""
                             }
-                        Button("افزودن") {
+                        Button {
                             prefs.addGlossaryTerm(newGlossaryTerm)
                             newGlossaryTerm = ""
+                        } label: {
+                            Text("افزودن")
+                                .font(VirastarFont.bold(12.5))
+                                .padding(.horizontal, 16)
+                                .frame(height: 36)
+                                .foregroundStyle(NeyshaburPalette.accentInk(colorScheme))
+                                .background(NeyshaburPalette.accent(colorScheme), in: Capsule())
                         }
+                        .buttonStyle(.plain)
                     }
                     if !prefs.data.glossary.isEmpty {
                         HStack(spacing: 6) {
@@ -989,12 +1030,19 @@ struct ContentView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                Button(selected ? "فعال" : "انتخاب پایه") {
+                                Button {
                                     prefs.data.preferredLocalModelID = model.id
                                     prefs.data.localModel = model.id
+                                } label: {
+                                    Text(selected ? "پایهٔ فعال" : "انتخاب پایه")
+                                        .font(VirastarFont.bold(11))
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 26)
+                                        .foregroundStyle(selected ? NeyshaburPalette.accentInk(colorScheme) : .primary)
+                                        .background(selected ? NeyshaburPalette.accent(colorScheme) : NeyshaburPalette.insetFill(colorScheme), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: selected ? 0 : 1))
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .buttonStyle(.plain)
                             }
                             Text(model.tagline)
                                 .font(.caption2)
@@ -1124,27 +1172,39 @@ struct ContentView: View {
     }
 
     private func keyField(label: String, text: Binding<String>, secure: Bool, placeholder: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(label)
-                .font(.caption2.weight(.semibold))
+                .font(VirastarFont.semibold(11.5))
                 .foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                if secure {
-                    SecureField(placeholder, text: text)
-                        .textFieldStyle(.roundedBorder)
-                        .environment(\.layoutDirection, .leftToRight)
-                } else {
-                    TextField(placeholder, text: text)
-                        .textFieldStyle(.roundedBorder)
-                        .environment(\.layoutDirection, .leftToRight)
+            HStack(spacing: 8) {
+                Group {
+                    if secure {
+                        SecureField(placeholder, text: text)
+                    } else {
+                        TextField(placeholder, text: text)
+                    }
                 }
-                Button("چسباندن") {
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: .monospaced))
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(NeyshaburPalette.sheetFill(colorScheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1))
+                .environment(\.layoutDirection, .leftToRight)
+
+                Button {
                     if let clip = NSPasteboard.general.string(forType: .string) {
                         text.wrappedValue = clip.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
+                } label: {
+                    Text("چسباندن")
+                        .font(VirastarFont.semibold(11.5))
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(NeyshaburPalette.insetFill(colorScheme), in: Capsule())
+                        .overlay(Capsule().strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
             }
         }
     }

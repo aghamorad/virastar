@@ -27,7 +27,7 @@ struct VirastarMacApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 980, height: 640)
+        .defaultSize(width: 1080, height: 660)
 
         MenuBarExtra("ویراستار", systemImage: "sparkles") {
             MenuBarQuickView()
@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        VirastarFont.registerBundled()
         NSApp.setActivationPolicy(.regular)
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
@@ -94,7 +95,10 @@ struct TransparentWindowAccessor: NSViewRepresentable {
             guard let window = view.window else { return }
             window.isOpaque = false
             window.backgroundColor = .clear
+            window.hasShadow = false
             window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.styleMask.insert(.fullSizeContentView)
             window.isMovableByWindowBackground = true
         }
         return view

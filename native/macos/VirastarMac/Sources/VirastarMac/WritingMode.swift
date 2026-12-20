@@ -9,7 +9,7 @@ struct WritingMode: Identifiable, Codable, Hashable, Sendable {
     let register: String
     let instruction: String
 
-    static let quickIDs = ["tashih", "rasmi", "edari", "daneshgahi", "khodmani", "adabi"]
+    static let quickIDs = ["tashih", "rasmi", "edari", "khodmani", "adabi"]
 
     static func loadBundled() -> [WritingMode] {
         guard let url = Bundle.module.url(forResource: "modes", withExtension: "json"),

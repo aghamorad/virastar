@@ -14,7 +14,8 @@ let package = Package(
             name: "VirastarMac",
             resources: [
                 .copy("Resources/modes.json"),
-                .copy("Resources/models.json")
+                .copy("Resources/models.json"),
+                .copy("Resources/Fonts")
             ]
         ),
         .testTarget(
