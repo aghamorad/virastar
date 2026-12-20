@@ -6,6 +6,7 @@ import { runEdit, type EditResult } from '@/domain/engine'
 import { applyHunkChoices, buildDiffHunks, countChanges } from '@/domain/diff'
 import { useSettings } from '@/hooks/useSettings'
 import { useHistory } from '@/hooks/useHistory'
+import { useClipboardStash } from '@/hooks/useClipboardStash'
 import { useDictation } from '@/hooks/useDictation'
 import { useActiveTheme } from '@/hooks/useActiveTheme'
 import {
@@ -79,6 +80,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   const [modeId, setModeId] = useState<string>(validInitial)
   const [showAllModes, setShowAllModes] = useState(false)
   const [showTuning, setShowTuning] = useState(false)
+  const [showStash, setShowStash] = useState(false)
   const [prefs, setPrefs] = useState<WritingPreferences>(DEFAULT_WRITING_PREFS)
   const [input, setInput] = useState('')
   const [sourceSnapshot, setSourceSnapshot] = useState('')
@@ -96,6 +98,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   const activeTheme = useActiveTheme()
   const [settings] = useSettings()
   const { add } = useHistory()
+  const stash = useClipboardStash()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
   const anchorRef = useRef<{ before: string; after: string } | null>(null)
@@ -574,6 +577,18 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               </button>
               <button
                 type="button"
+                onClick={() => setShowStash((v) => !v)}
+                aria-expanded={showStash}
+                className={`v-chip min-h-[34px] px-2.5 text-xs ${showStash ? 'v-chip-active' : ''}`}
+                title="کلیپ‌بورد ذخیره‌شده"
+              >
+                <span>کلیپ‌بورد</span>
+                {stash.items.length > 0 && (
+                  <span className="tabular-nums">({faNum(stash.items.length)})</span>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={handlePaste}
                 className="v-chip min-h-[34px] px-2.5 text-xs"
               >
@@ -591,6 +606,93 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               )}
             </div>
           </div>
+
+          {/* Collapsible Saved Clipboard Drawer */}
+          {showStash && (
+            <div className="border-b border-border bg-surface/90 px-4 py-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-ink">کلیپ‌بورد ذخیره‌شده</span>
+                <div className="flex items-center gap-1.5">
+                  {input.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => stash.add(input)}
+                      className="v-chip min-h-[30px] px-2.5 text-[11px] text-brand"
+                    >
+                      ذخیرهٔ پیش‌نویس
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const t = await navigator.clipboard.readText()
+                        if (t) stash.add(t)
+                      } catch {
+                        /* permission denied */
+                      }
+                    }}
+                    className="v-chip min-h-[30px] px-2.5 text-[11px]"
+                  >
+                    + از کلیپ‌بورد سیستم
+                  </button>
+                  {stash.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={stash.clear}
+                      className="text-[11px] font-semibold text-ink-soft hover:text-ink cursor-pointer"
+                    >
+                      پاک همه
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {stash.items.length === 0 ? (
+                <p className="text-xs text-ink-soft">
+                  هنوز متنی در کلیپ‌بورد ذخیره نکرده‌اید. متن‌های پرکاربرد یا ناتمام را اینجا نگه دارید تا هر وقت برگشتید در دسترس باشند.
+                </p>
+              ) : (
+                <div className="max-h-[160px] space-y-1.5 overflow-y-auto">
+                  {stash.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-border bg-paper-deep px-3 py-1.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInput(item.text)
+                          setShowStash(false)
+                        }}
+                        className="min-w-0 flex-1 truncate text-start font-medium text-ink hover:text-brand cursor-pointer"
+                        title="درج در پیش‌نویس"
+                      >
+                        {item.text}
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void copyText(item.text)}
+                          className="rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand hover:bg-highlight cursor-pointer"
+                        >
+                          کپی
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => stash.remove(item.id)}
+                          className="p-0.5 text-ink-soft hover:text-ink cursor-pointer"
+                          aria-label="حذف"
+                        >
+                          <CloseGlyph size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Compact Dictation Status */}
           {(dictation.listening || dictation.transcribing || dictation.error) && (

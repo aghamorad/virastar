@@ -20,6 +20,7 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var prefs: PreferencesStore
+    @EnvironmentObject private var stash: ClipboardStashStore
     @EnvironmentObject private var updater: SelfUpdater
     @AppStorage("virastar.offlineOnly") private var offlineOnly = false
     @AppStorage("virastar.sidebarHidden") private var sidebarHidden = false
@@ -32,6 +33,7 @@ struct ContentView: View {
     @State private var selectedModeID: String = "tashih"
     @State private var showAllModes = false
     @State private var showTuning = false
+    @State private var showStash = false
     @State private var draftText = ""
     @State private var sourceSnapshot = ""
     @State private var outputText = ""
@@ -391,6 +393,17 @@ struct ContentView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(NeyshaburPalette.accent(colorScheme))
 
+                Button(stash.items.isEmpty ? "کلیپ‌بورد" : "کلیپ‌بورد (\(stash.items.count))") {
+                    showStash.toggle()
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(showStash ? NeyshaburPalette.accent(colorScheme) : .secondary)
+                .padding(.leading, 6)
+                .popover(isPresented: $showStash) {
+                    savedClipboardPopover
+                }
+
                 Button("چسباندن") {
                     if let str = NSPasteboard.general.string(forType: .string) {
                         draftText = str
@@ -636,6 +649,80 @@ struct ContentView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var savedClipboardPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("کلیپ‌بورد ذخیره‌شده")
+                    .font(.caption.weight(.bold))
+                Spacer()
+                Button("+ ذخیرهٔ پیش‌نویس") {
+                    stash.add(draftText)
+                }
+                .buttonStyle(.plain)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button("+ از سیستم") {
+                    if let clip = NSPasteboard.general.string(forType: .string) {
+                        stash.add(clip)
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+
+            if stash.items.isEmpty {
+                Text("متن‌های پرکاربرد یا ناتمام را اینجا ذخیره کنید تا هر زمان خواستید برگردید.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(stash.items) { item in
+                            HStack(spacing: 8) {
+                                Button {
+                                    draftText = item.text
+                                    showStash = false
+                                } label: {
+                                    Text(item.text)
+                                        .font(.caption)
+                                        .lineLimit(2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button("کپی") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(item.text, forType: .string)
+                                }
+                                .buttonStyle(.plain)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+
+                                Button {
+                                    stash.remove(id: item.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(8)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .padding(14)
+        .frame(width: 320)
+        .environment(\.layoutDirection, .rightToLeft)
     }
 
     private var allModesPopover: some View {

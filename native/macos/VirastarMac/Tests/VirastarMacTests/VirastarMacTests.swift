@@ -45,4 +45,21 @@ final class VirastarMacTests: XCTestCase {
         XCTAssertFalse(SelfUpdater.isNewer("3.0.0", than: "3.0.0"))
         XCTAssertFalse(SelfUpdater.isNewer("2.9.9", than: "3.0.0"))
     }
+
+    @MainActor
+    func testClipboardStashPersistsAndDeduplicates() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("virastar-stash-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = ClipboardStashStore(fileURL: tmp)
+        store.add("متن اول")
+        store.add("متن دوم")
+        store.add("متن اول")
+        XCTAssertEqual(store.items.count, 2)
+        XCTAssertEqual(store.items.first?.text, "متن اول")
+
+        let reloaded = ClipboardStashStore(fileURL: tmp)
+        XCTAssertEqual(reloaded.items.count, 2)
+        reloaded.remove(id: reloaded.items[0].id)
+        XCTAssertEqual(reloaded.items.count, 1)
+    }
 }

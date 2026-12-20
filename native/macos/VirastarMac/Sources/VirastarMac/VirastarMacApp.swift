@@ -11,6 +11,7 @@ struct VirastarMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var history = HistoryStore()
     @StateObject private var prefs = PreferencesStore()
+    @StateObject private var stash = ClipboardStashStore()
     @StateObject private var updater = SelfUpdater()
 
     var body: some Scene {
@@ -18,6 +19,7 @@ struct VirastarMacApp: App {
             ContentView()
                 .environmentObject(history)
                 .environmentObject(prefs)
+                .environmentObject(stash)
                 .environmentObject(updater)
                 .background(TransparentWindowAccessor())
                 .task {
@@ -31,6 +33,7 @@ struct VirastarMacApp: App {
             MenuBarQuickView()
                 .environmentObject(history)
                 .environmentObject(prefs)
+                .environmentObject(stash)
         }
         .menuBarExtraStyle(.window)
     }
@@ -103,6 +106,7 @@ struct TransparentWindowAccessor: NSViewRepresentable {
 struct MenuBarQuickView: View {
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var prefs: PreferencesStore
+    @EnvironmentObject private var stash: ClipboardStashStore
     @State private var text = ""
     @State private var result = ""
     @State private var busy = false
@@ -151,6 +155,46 @@ struct MenuBarQuickView: View {
                     Text("کپی شد")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
+                }
+
+                Button("ذخیره در کلیپ‌بورد") {
+                    stash.add(result.isEmpty ? text : result)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if !stash.items.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("کلیپ‌بورد ذخیره‌شده")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    ForEach(stash.items.prefix(3)) { item in
+                        HStack {
+                            Button {
+                                text = item.text
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(item.text, forType: .string)
+                            } label: {
+                                Text(item.text)
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                stash.remove(id: item.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
             }
 
