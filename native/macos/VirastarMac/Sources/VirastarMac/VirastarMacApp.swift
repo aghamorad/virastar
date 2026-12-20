@@ -137,7 +137,8 @@ struct MenuBarQuickView: View {
                             text: text,
                             mode: defaultMode,
                             offlineOnly: false,
-                            extraInstruction: prefs.constraintSuffix()
+                            extraInstruction: prefs.constraintSuffix(),
+                            config: prefs.data
                         )
                         result = r.text
                         history.save(mode: defaultMode, input: text, output: r.text, isOnline: r.isOnline)

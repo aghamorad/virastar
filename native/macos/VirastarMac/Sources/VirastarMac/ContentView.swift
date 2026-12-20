@@ -29,6 +29,8 @@ struct ContentView: View {
     @State private var localModels: [LocalPersianModel] = LocalPersianModel.loadBundled()
     @State private var newGlossaryTerm = ""
     @State private var copiedModelID: String?
+    @State private var testingConnection = false
+    @State private var connectionStatus: (ok: Bool, message: String)?
     @State private var activeTab: NavTab = .editor
     @State private var selectedModeID: String = "tashih"
     @State private var showAllModes = false
@@ -152,14 +154,38 @@ struct ContentView: View {
             Divider()
                 .overlay(NeyshaburPalette.hairline(colorScheme))
 
-            HStack {
-                Text(offlineOnly ? "آفلاین" : "ابری هوشمند")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(NeyshaburPalette.accent(colorScheme))
-                Spacer()
-                Text("Made by Morad")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    activeTab = .settings
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(prefs.data.backend == .offlineRules ? Color.secondary : NeyshaburPalette.accent(colorScheme))
+                            .frame(width: 7, height: 7)
+                        Text(prefs.data.backend.shortLabel)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                        Spacer()
+                        Text("تغییر")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(NeyshaburPalette.insetFill(colorScheme), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                HStack {
+                    Text(prefs.activeModelLabel())
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("Made by Morad")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(16)
@@ -774,8 +800,131 @@ struct ContentView: View {
                     .controlSize(.small)
                 }
 
-                Toggle("فقط حالت آفلاین (قواعد فارسی، بدون اینترنت)", isOn: $offlineOnly)
-                    .toggleStyle(.switch)
+                // AI Provider, Model & API Key Configuration
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("موتور هوش مصنوعی و کلید API")
+                        .font(.subheadline.weight(.bold))
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(AIBackend.allCases) { backend in
+                            let selected = prefs.data.backend == backend
+                            Button {
+                                prefs.data.backend = backend
+                                offlineOnly = (backend == .offlineRules)
+                                connectionStatus = nil
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(backend.shortLabel)
+                                            .font(.caption.weight(.bold))
+                                        Spacer()
+                                        if selected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                                                .font(.caption)
+                                        }
+                                    }
+                                    Text(backend.subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(
+                                    selected ? NeyshaburPalette.highlight(colorScheme) : NeyshaburPalette.insetFill(colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(selected ? NeyshaburPalette.accent(colorScheme).opacity(0.6) : NeyshaburPalette.hairline(colorScheme), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // Active Backend Model & Key Controls
+                    VStack(alignment: .leading, spacing: 10) {
+                        if prefs.data.backend == .workersAI || prefs.data.backend == .byoCloudflare {
+                            Picker("مدل کلودفلر", selection: $prefs.data.cloudflareModel) {
+                                ForEach(ModelPreset.cloudflare) { preset in
+                                    Text(preset.label).tag(preset.id)
+                                }
+                            }
+                        }
+
+                        if prefs.data.backend == .byoCloudflare {
+                            keyField(label: "Cloudflare Account ID", text: $prefs.data.cloudflareAccountID, secure: false, placeholder: "Account ID")
+                            keyField(label: "Cloudflare API Token", text: $prefs.data.cloudflareAPIToken, secure: true, placeholder: "Token")
+                        }
+
+                        if prefs.data.backend == .directGemini {
+                            Picker("مدل Gemini", selection: $prefs.data.geminiModel) {
+                                ForEach(ModelPreset.gemini) { preset in
+                                    Text(preset.label).tag(preset.id)
+                                }
+                            }
+                            keyField(label: "Gemini API Key", text: $prefs.data.geminiAPIKey, secure: true, placeholder: "AIza...")
+                        }
+
+                        if prefs.data.backend == .directGroq {
+                            Picker("مدل Groq", selection: $prefs.data.groqModel) {
+                                ForEach(ModelPreset.groq) { preset in
+                                    Text(preset.label).tag(preset.id)
+                                }
+                            }
+                            keyField(label: "Groq API Key", text: $prefs.data.groqAPIKey, secure: true, placeholder: "gsk_...")
+                        }
+
+                        if prefs.data.backend == .localOpenAI {
+                            HStack(spacing: 6) {
+                                Text("پیش‌تنظیم سریع:")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Button("oMLX (:8000)") {
+                                    prefs.data.localEndpoint = "http://127.0.0.1:8000/v1"
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                Button("Ollama (:11434)") {
+                                    prefs.data.localEndpoint = "http://127.0.0.1:11434/v1"
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                Button("LM Studio (:1234)") {
+                                    prefs.data.localEndpoint = "http://127.0.0.1:1234/v1"
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            keyField(label: "آدرس سرور محلی", text: $prefs.data.localEndpoint, secure: false, placeholder: "http://127.0.0.1:8000/v1")
+                            keyField(label: "نام مدل محلی", text: $prefs.data.localModel, secure: false, placeholder: "ibnsina-3b")
+                        }
+
+                        HStack(spacing: 10) {
+                            Button(testingConnection ? "در حال آزمایش…" : "آزمایش اتصال") {
+                                Task {
+                                    testingConnection = true
+                                    connectionStatus = await VirastarClient.testConnection(config: prefs.data)
+                                    testingConnection = false
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(testingConnection)
+
+                            if let status = connectionStatus {
+                                Text(status.message)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(status.ok ? NeyshaburPalette.accent(colorScheme) : Color(red: 0.78, green: 0.22, blue: 0.26))
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
 
                 Divider().overlay(NeyshaburPalette.hairline(colorScheme))
 
@@ -833,6 +982,7 @@ struct ContentView: View {
                                 Spacer()
                                 Button(selected ? "فعال" : "انتخاب پایه") {
                                     prefs.data.preferredLocalModelID = model.id
+                                    prefs.data.localModel = model.id
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
@@ -884,6 +1034,32 @@ struct ContentView: View {
         }
     }
 
+    private func keyField(label: String, text: Binding<String>, secure: Bool, placeholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                if secure {
+                    SecureField(placeholder, text: text)
+                        .textFieldStyle(.roundedBorder)
+                        .environment(\.layoutDirection, .leftToRight)
+                } else {
+                    TextField(placeholder, text: text)
+                        .textFieldStyle(.roundedBorder)
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+                Button("چسباندن") {
+                    if let clip = NSPasteboard.general.string(forType: .string) {
+                        text.wrappedValue = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
     private func runRewrite() async {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -894,7 +1070,8 @@ struct ContentView: View {
             text: trimmed,
             mode: activeMode,
             offlineOnly: offlineOnly,
-            extraInstruction: prefs.constraintSuffix()
+            extraInstruction: prefs.constraintSuffix(),
+            config: prefs.data
         )
         outputText = res.text
         lastWasOnline = res.isOnline
@@ -914,7 +1091,13 @@ struct ContentView: View {
         var collected: [(mode: WritingMode, text: String)] = []
         let suffix = prefs.constraintSuffix()
         for m in targets {
-            let r = await VirastarClient.rewrite(text: trimmed, mode: m, offlineOnly: offlineOnly, extraInstruction: suffix)
+            let r = await VirastarClient.rewrite(
+                text: trimmed,
+                mode: m,
+                offlineOnly: offlineOnly,
+                extraInstruction: suffix,
+                config: prefs.data
+            )
             collected.append((m, r.text))
         }
         compareItems = collected
