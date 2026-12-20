@@ -57,6 +57,10 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <string>15.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>ویراستار برای تبدیل گفتار فارسی شما به متن به میکروفون نیاز دارد.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>ویراستار برای دیکتهٔ زندهٔ فارسی از تشخیص گفتار سیستم استفاده می‌کند.</string>
   <key>NSServices</key>
   <array>
     <dict>

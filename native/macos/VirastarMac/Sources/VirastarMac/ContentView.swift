@@ -23,6 +23,7 @@ struct ContentView: View {
     @EnvironmentObject private var prefs: PreferencesStore
     @EnvironmentObject private var stash: ClipboardStashStore
     @EnvironmentObject private var updater: SelfUpdater
+    @StateObject private var dictation = SpeechDictation()
     @AppStorage("virastar.offlineOnly") private var offlineOnly = false
     @AppStorage("virastar.sidebarHidden") private var sidebarHidden = false
     @AppStorage("virastar.onboardingDone") private var onboardingDone = false
@@ -474,6 +475,50 @@ struct ContentView: View {
                 .font(VirastarFont.regular(15.5 * uiScale))
                 .scrollContentBackground(.hidden)
                 .padding(10)
+
+            Divider().overlay(NeyshaburPalette.hairline(colorScheme))
+
+            HStack(spacing: 10) {
+                Button {
+                    dictation.toggle(currentText: draftText) { updated in
+                        draftText = updated
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: dictation.isListening ? "stop.circle.fill" : "mic.fill")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text(dictation.isListening ? "توقف ضبط" : "گفتار")
+                            .font(VirastarFont.semibold(12))
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .foregroundStyle(dictation.isListening ? NeyshaburPalette.accentInk(colorScheme) : NeyshaburPalette.accent(colorScheme))
+                    .background(
+                        dictation.isListening ? NeyshaburPalette.accent(colorScheme) : NeyshaburPalette.highlight(colorScheme),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(dictation.isListening ? "توقف ضبط صدا" : "شروع دیکتهٔ فارسی")
+
+                if let err = dictation.errorMessage {
+                    Text(err)
+                        .font(VirastarFont.regular(11))
+                        .foregroundStyle(Color(red: 0.90, green: 0.36, blue: 0.40))
+                        .lineLimit(1)
+                } else if dictation.isListening {
+                    Text("در حال گوش دادن… (فارسی)")
+                        .font(VirastarFont.medium(11))
+                        .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                }
+
+                Spacer()
+                Text("⌘↵")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
         }
         .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
