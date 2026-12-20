@@ -18,6 +18,7 @@ enum NavTab: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var prefs: PreferencesStore
     @EnvironmentObject private var stash: ClipboardStashStore
@@ -25,6 +26,7 @@ struct ContentView: View {
     @AppStorage("virastar.offlineOnly") private var offlineOnly = false
     @AppStorage("virastar.sidebarHidden") private var sidebarHidden = false
     @AppStorage("virastar.onboardingDone") private var onboardingDone = false
+    @AppStorage("virastar.uiScale") private var uiScale: Double = 1.0
 
     @State private var modes: [WritingMode] = WritingMode.loadBundled()
     @State private var localModels: [LocalPersianModel] = LocalPersianModel.loadBundled()
@@ -78,7 +80,7 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: .top)
         .tint(NeyshaburPalette.accent(colorScheme))
         .environment(\.layoutDirection, .rightToLeft)
-        .environment(\.font, VirastarFont.regular(13.5))
+        .environment(\.font, VirastarFont.regular(13.5 * uiScale))
         .sheet(isPresented: Binding(get: { !onboardingDone }, set: { if !$0 { onboardingDone = true } })) {
             onboardingSheet
         }
@@ -87,6 +89,20 @@ struct ContentView: View {
                 draftText = incoming
                 activeTab = .editor
                 Task { await runRewrite() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .virastarToggleSidebar)) { _ in
+            if reduceMotion {
+                sidebarHidden.toggle()
+            } else {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    sidebarHidden.toggle()
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .virastarSelectTab)) { note in
+            if let raw = note.object as? String, let tab = NavTab(rawValue: raw) {
+                activeTab = tab
             }
         }
     }
@@ -455,7 +471,7 @@ struct ContentView: View {
             Divider().overlay(NeyshaburPalette.hairline(colorScheme))
 
             TextEditor(text: $draftText)
-                .font(.system(size: 15))
+                .font(VirastarFont.regular(15.5 * uiScale))
                 .scrollContentBackground(.hidden)
                 .padding(10)
         }
@@ -505,15 +521,15 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, minHeight: 240)
                 } else if outputView == "diff" {
                     Text(buildAttributedDiff())
-                        .font(.system(size: 15))
-                        .lineSpacing(6)
+                        .font(VirastarFont.regular(15.5 * uiScale))
+                        .lineSpacing(6 * uiScale)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
                 } else {
                     Text(outputText)
-                        .font(.system(size: 15))
-                        .lineSpacing(6)
+                        .font(VirastarFont.regular(15.5 * uiScale))
+                        .lineSpacing(6 * uiScale)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -961,6 +977,45 @@ struct ContentView: View {
                     }
                     .padding(12)
                     .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+
+                Divider().overlay(NeyshaburPalette.hairline(colorScheme))
+
+                // Accessibility & Interface Zoom (⌘+ / ⌘- / ⌘0)
+                HStack(spacing: 10) {
+                    Text("اندازهٔ رابط و متن")
+                        .font(VirastarFont.bold(13.5))
+                    Spacer()
+                    Button {
+                        uiScale = max(0.8, ((uiScale - 0.1) * 10).rounded() / 10)
+                    } label: {
+                        Image(systemName: "minus")
+                            .frame(width: 28, height: 28)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("کوچک‌نمایی")
+
+                    Text("\(Int((uiScale * 100).rounded()))٪")
+                        .font(VirastarFont.semibold(12.5).monospacedDigit())
+                        .frame(minWidth: 46)
+
+                    Button {
+                        uiScale = min(1.5, ((uiScale + 0.1) * 10).rounded() / 10)
+                    } label: {
+                        Image(systemName: "plus")
+                            .frame(width: 28, height: 28)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("بزرگ‌نمایی")
+
+                    Button("۱۰۰٪") {
+                        uiScale = 1.0
+                    }
+                    .buttonStyle(.plain)
+                    .font(VirastarFont.semibold(11.5))
+                    .foregroundStyle(NeyshaburPalette.accent(colorScheme))
                 }
 
                 Divider().overlay(NeyshaburPalette.hairline(colorScheme))

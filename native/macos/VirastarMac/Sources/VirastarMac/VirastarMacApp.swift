@@ -4,6 +4,8 @@ import SwiftUI
 
 extension Notification.Name {
     static let virastarServiceText = Notification.Name("virastarServiceText")
+    static let virastarToggleSidebar = Notification.Name("virastarToggleSidebar")
+    static let virastarSelectTab = Notification.Name("virastarSelectTab")
 }
 
 @main
@@ -13,6 +15,7 @@ struct VirastarMacApp: App {
     @StateObject private var prefs = PreferencesStore()
     @StateObject private var stash = ClipboardStashStore()
     @StateObject private var updater = SelfUpdater()
+    @AppStorage("virastar.uiScale") private var uiScale: Double = 1.0
 
     var body: some Scene {
         WindowGroup("ویراستار") {
@@ -28,6 +31,53 @@ struct VirastarMacApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 660)
+        .commands {
+            CommandGroup(after: .sidebar) {
+                Button("نمایش / پنهان کردن نوار کناری") {
+                    NotificationCenter.default.post(name: .virastarToggleSidebar, object: nil)
+                }
+                .keyboardShortcut("s", modifiers: [.option, .command])
+
+                Divider()
+
+                Button("بزرگ‌نمایی (Zoom In)") {
+                    uiScale = min(1.5, ((uiScale + 0.1) * 10).rounded() / 10)
+                }
+                .keyboardShortcut("+", modifiers: .command)
+
+                Button("بزرگ‌نمایی (Zoom In =)") {
+                    uiScale = min(1.5, ((uiScale + 0.1) * 10).rounded() / 10)
+                }
+                .keyboardShortcut("=", modifiers: .command)
+
+                Button("کوچک‌نمایی (Zoom Out)") {
+                    uiScale = max(0.8, ((uiScale - 0.1) * 10).rounded() / 10)
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("اندازهٔ پیش‌فرض (۱۰۰٪)") {
+                    uiScale = 1.0
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                Button("میز ویرایش") {
+                    NotificationCenter.default.post(name: .virastarSelectTab, object: NavTab.editor.rawValue)
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("نوشته‌ها") {
+                    NotificationCenter.default.post(name: .virastarSelectTab, object: NavTab.history.rawValue)
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("تنظیمات") {
+                    NotificationCenter.default.post(name: .virastarSelectTab, object: NavTab.settings.rawValue)
+                }
+                .keyboardShortcut("3", modifiers: .command)
+            }
+        }
 
         MenuBarExtra("ویراستار", systemImage: "sparkles") {
             MenuBarQuickView()
