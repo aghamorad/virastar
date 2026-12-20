@@ -10,12 +10,19 @@ extension Notification.Name {
 struct VirastarMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var history = HistoryStore()
+    @StateObject private var prefs = PreferencesStore()
+    @StateObject private var updater = SelfUpdater()
 
     var body: some Scene {
         WindowGroup("ویراستار") {
             ContentView()
                 .environmentObject(history)
+                .environmentObject(prefs)
+                .environmentObject(updater)
                 .background(TransparentWindowAccessor())
+                .task {
+                    await updater.checkQuietly()
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 980, height: 640)
@@ -23,6 +30,7 @@ struct VirastarMacApp: App {
         MenuBarExtra("ویراستار", systemImage: "sparkles") {
             MenuBarQuickView()
                 .environmentObject(history)
+                .environmentObject(prefs)
         }
         .menuBarExtraStyle(.window)
     }
@@ -94,6 +102,7 @@ struct TransparentWindowAccessor: NSViewRepresentable {
 
 struct MenuBarQuickView: View {
     @EnvironmentObject private var history: HistoryStore
+    @EnvironmentObject private var prefs: PreferencesStore
     @State private var text = ""
     @State private var result = ""
     @State private var busy = false
@@ -120,7 +129,12 @@ struct MenuBarQuickView: View {
                 Button(busy ? "در حال ویرایش…" : "اصلاح و کپی") {
                     Task {
                         busy = true
-                        let r = await VirastarClient.rewrite(text: text, mode: defaultMode, offlineOnly: false)
+                        let r = await VirastarClient.rewrite(
+                            text: text,
+                            mode: defaultMode,
+                            offlineOnly: false,
+                            extraInstruction: prefs.constraintSuffix()
+                        )
                         result = r.text
                         history.save(mode: defaultMode, input: text, output: r.text, isOnline: r.isOnline)
                         NSPasteboard.general.clearContents()

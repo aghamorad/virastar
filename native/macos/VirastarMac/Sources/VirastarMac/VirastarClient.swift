@@ -9,19 +9,25 @@ enum VirastarClient {
     static let endpoint = URL(string: "https://virastar-edit.kharkhan.workers.dev/edit")!
     static let defaultModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
-    static func rewrite(text: String, mode: WritingMode, offlineOnly: Bool) async -> RewriteResult {
+    static func rewrite(
+        text: String,
+        mode: WritingMode,
+        offlineOnly: Bool,
+        extraInstruction: String = ""
+    ) async -> RewriteResult {
         let cleaned = PersianNormalizer.normalize(text)
         if offlineOnly {
             return RewriteResult(text: cleaned, isOnline: false)
         }
 
+        let suffix = extraInstruction.isEmpty ? "" : "\n\(extraInstruction)"
         let payload: [String: Any] = [
             "model": defaultModel,
             "stream": false,
             "messages": [
                 [
                     "role": "system",
-                    "content": mode.instruction + "\nفقط متن نهایی فارسی را برگردان؛ هیچ توضیحی اضافه نکن."
+                    "content": mode.instruction + suffix + "\nفقط متن نهایی فارسی را برگردان؛ هیچ توضیحی اضافه نکن."
                 ],
                 [
                     "role": "user",

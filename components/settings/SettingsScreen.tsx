@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSettings } from '@/hooks/useSettings'
 import {
   CLOUDFLARE_MODEL_PRESETS,
@@ -8,8 +8,33 @@ import {
   HOSTED_ENDPOINT,
   type EngineSettings,
 } from '@/domain/engine'
+import {
+  DEFAULT_WRITING_PREFS,
+  readWritingPreferences,
+  saveWritingPreferences,
+  type WritingPreferences,
+} from '@/domain/preferences'
+import rawModels from '@/shared/models.json'
 import { ThemeSwitcher } from '../ThemeSwitcher'
-import { CheckGlyph, ChevronDownGlyph, CloudGlyph, CpuGlyph } from '../Glyphs'
+import { CheckGlyph, ChevronDownGlyph, CloseGlyph, CloudGlyph, CopyGlyph, CpuGlyph } from '../Glyphs'
+
+interface LocalPersianModel {
+  id: string
+  name: string
+  persianName: string
+  params: string
+  sizeApprox: string
+  license: string
+  recommended: boolean
+  gated: boolean
+  tagline: string
+  hfRepo: string
+  hfUrl: string
+  ollamaCmd: string
+  runnerHint: string
+}
+
+const LOCAL_CATALOG = rawModels as LocalPersianModel[]
 
 const MORE_APPS = [
   { name: 'Housekeeper', desc: 'مدیریت فضای مک و پاک‌سازی امن', url: 'https://github.com/aghamorad/Housekeeper' },
@@ -20,13 +45,48 @@ const MORE_APPS = [
 
 export function SettingsScreen() {
   const [settings, saveSettings] = useSettings()
+  const [prefs, setPrefs] = useState<WritingPreferences>(DEFAULT_WRITING_PREFS)
+  const [newTerm, setNewTerm] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [showModels, setShowModels] = useState(false)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
   const [savedNotice, setSavedNotice] = useState(false)
+
+  useEffect(() => {
+    setPrefs(readWritingPreferences())
+  }, [])
 
   function update(patch: Partial<EngineSettings>) {
     saveSettings({ ...settings, ...patch })
     setSavedNotice(true)
     window.setTimeout(() => setSavedNotice(false), 1600)
+  }
+
+  function updatePrefs(patch: Partial<WritingPreferences>) {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch }
+      saveWritingPreferences(next)
+      return next
+    })
+    setSavedNotice(true)
+    window.setTimeout(() => setSavedNotice(false), 1600)
+  }
+
+  function addGlossaryTerm() {
+    const cleaned = newTerm.trim()
+    if (!cleaned || prefs.glossary.includes(cleaned)) return
+    updatePrefs({ glossary: [...prefs.glossary, cleaned] })
+    setNewTerm('')
+  }
+
+  async function copyModelCmd(model: LocalPersianModel) {
+    try {
+      await navigator.clipboard.writeText(model.ollamaCmd)
+      setCopiedId(model.id)
+      window.setTimeout(() => setCopiedId(null), 1800)
+    } catch {
+      /* ignore */
+    }
   }
 
   const isCloudAuto =
@@ -35,6 +95,9 @@ export function SettingsScreen() {
   const isOfflineRules =
     settings.engine === 'offline' && settings.backend === 'rules'
   const isCustomOrByo = !isCloudAuto && !isOfflineRules
+
+  const selectedLocal =
+    LOCAL_CATALOG.find((m) => m.id === prefs.preferredLocalModelId) ?? LOCAL_CATALOG[0]
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -55,7 +118,7 @@ export function SettingsScreen() {
         )}
       </header>
 
-      {/* Primary Simple Choice: Cloud Auto vs Offline Rules */}
+      {/* Primary Simple Choice */}
       <section className="space-y-3" aria-label="حالت ویرایش">
         <h2 className="text-sm font-bold text-ink">موتور ویرایش</h2>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -112,6 +175,127 @@ export function SettingsScreen() {
         </div>
       </section>
 
+      {/* Personal Glossary */}
+      <section className="space-y-3 border-t border-border pt-5">
+        <div>
+          <h2 className="text-sm font-bold text-ink">واژه‌نامهٔ من (واژه‌های قفل‌شده)</h2>
+          <p className="mt-0.5 text-xs text-ink-soft">
+            نام‌های خاص، اصطلاحات علمی یا املاهایی را که نباید تغییر کنند اضافه کنید.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <input
+            type="text"
+            className="v-field flex-1 text-sm"
+            value={newTerm}
+            onChange={(e) => setNewTerm(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addGlossaryTerm()
+              }
+            }}
+            placeholder="مثلاً: ویراستار، کاشانهٔ صالح، هیلتی…"
+          />
+          <button type="button" onClick={addGlossaryTerm} className="v-btn-ghost shrink-0">
+            افزودن
+          </button>
+        </div>
+        {prefs.glossary.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {prefs.glossary.map((term) => (
+              <span
+                key={term}
+                className="inline-flex items-center gap-1.5 rounded-full border border-brand/30 bg-highlight px-3 py-1 text-xs font-semibold text-ink"
+              >
+                <span>{term}</span>
+                <button
+                  type="button"
+                  onClick={() => updatePrefs({ glossary: prefs.glossary.filter((t) => t !== term) })}
+                  className="text-ink-soft hover:text-ink cursor-pointer"
+                  aria-label={`حذف ${term}`}
+                >
+                  <CloseGlyph size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Local Persian Model Catalog (Base: IbnSina 3B + Downloadable Alternatives) */}
+      <section className="space-y-3 border-t border-border pt-5">
+        <button
+          type="button"
+          onClick={() => setShowModels((v) => !v)}
+          aria-expanded={showModels}
+          className="flex w-full items-center justify-between rounded-2xl border border-border bg-paper-deep px-4 py-3 text-sm font-bold text-ink transition-colors hover:border-brand/40 cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <span>مدل‌های محلی فارسی</span>
+            <span className="rounded-full bg-highlight px-2.5 py-0.5 text-[11px] font-bold text-brand">
+              پایه: {selectedLocal.name}
+            </span>
+          </span>
+          <ChevronDownGlyph
+            size={16}
+            className={`transition-transform ${showModels ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {showModels && (
+          <div className="space-y-2.5">
+            {LOCAL_CATALOG.map((model) => {
+              const selected = model.id === prefs.preferredLocalModelId
+              return (
+                <div
+                  key={model.id}
+                  className={`glass-inset space-y-2 p-4 ${selected ? 'border-brand bg-highlight/45' : ''}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-sm font-extrabold text-ink">{model.persianName}</span>
+                      <span className="mr-2 text-[11px] text-ink-soft tabular-nums">
+                        {model.params} · {model.sizeApprox} · {model.license}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updatePrefs({ preferredLocalModelId: model.id })
+                        update({ customModel: model.id })
+                      }}
+                      className={`v-chip min-h-[32px] px-3 text-xs ${selected ? 'v-chip-active' : ''}`}
+                    >
+                      {selected ? 'مدل پایهٔ فعال' : 'انتخاب به‌عنوان پایه'}
+                    </button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-ink-soft">{model.tagline}</p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void copyModelCmd(model)}
+                      className="v-btn-ghost min-h-[32px] px-3 py-1 text-xs"
+                    >
+                      {copiedId === model.id ? <CheckGlyph size={12} /> : <CopyGlyph size={12} />}
+                      <span>{copiedId === model.id ? 'دستور کپی شد' : 'کپی دستور دانلود'}</span>
+                    </button>
+                    <a
+                      href={model.hfUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs font-semibold text-brand hover:underline"
+                    >
+                      صفحهٔ Hugging Face ←
+                    </a>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Appearance */}
       <section className="space-y-3 border-t border-border pt-5">
         <h2 className="text-sm font-bold text-ink">ظاهر</h2>
@@ -120,7 +304,7 @@ export function SettingsScreen() {
         </div>
       </section>
 
-      {/* Collapsed Advanced Settings (Keeps Power Features Out of the Way) */}
+      {/* Collapsed Advanced Settings */}
       <section className="space-y-4 border-t border-border pt-5">
         <button
           type="button"
@@ -144,7 +328,6 @@ export function SettingsScreen() {
 
         {showAdvanced && (
           <div className="glass-inset space-y-5 p-4 sm:p-5">
-            {/* Cloud Model Selector */}
             <div className="space-y-1.5">
               <label htmlFor="cf-model" className="block text-xs font-bold text-ink">
                 مدل کلودفلر
@@ -163,7 +346,6 @@ export function SettingsScreen() {
               </select>
             </div>
 
-            {/* Backend Mode */}
             <div className="space-y-1.5">
               <label htmlFor="backend-mode" className="block text-xs font-bold text-ink">
                 مسیر اتصال
@@ -277,14 +459,13 @@ export function SettingsScreen() {
                     id="local-model"
                     dir="ltr"
                     className="v-field text-xs"
-                    value={settings.customModel ?? ''}
+                    value={settings.customModel ?? prefs.preferredLocalModelId}
                     onChange={(e) => update({ customModel: e.target.value.trim() })}
                   />
                 </div>
               </div>
             )}
 
-            {/* Dictation Engine */}
             <div className="space-y-1.5 border-t border-border pt-4">
               <label htmlFor="dict-engine" className="block text-xs font-bold text-ink">
                 موتور گفتار به متن (دیکته)

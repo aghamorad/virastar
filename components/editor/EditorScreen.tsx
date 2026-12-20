@@ -8,6 +8,14 @@ import { useSettings } from '@/hooks/useSettings'
 import { useHistory } from '@/hooks/useHistory'
 import { useDictation } from '@/hooks/useDictation'
 import { useActiveTheme } from '@/hooks/useActiveTheme'
+import {
+  DEFAULT_WRITING_PREFS,
+  readWritingPreferences,
+  saveWritingPreferences,
+  type EditIntensity,
+  type EditLength,
+  type WritingPreferences,
+} from '@/domain/preferences'
 import { playTactileSound } from '@/domain/audioFeedback'
 import { clearDraft, readDraft } from '@/services/draft'
 import { syncSettingsToNativeKeyboard } from '@/services/nativeBridge'
@@ -70,6 +78,8 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     initialMode && MODES.some((m) => m.id === initialMode) ? initialMode : 'tashih'
   const [modeId, setModeId] = useState<string>(validInitial)
   const [showAllModes, setShowAllModes] = useState(false)
+  const [showTuning, setShowTuning] = useState(false)
+  const [prefs, setPrefs] = useState<WritingPreferences>(DEFAULT_WRITING_PREFS)
   const [input, setInput] = useState('')
   const [sourceSnapshot, setSourceSnapshot] = useState('')
   const [busy, setBusy] = useState(false)
@@ -114,6 +124,21 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     if (rejectedIds.size === 0) return result.output
     return applyHunkChoices(hunks, rejectedIds)
   }, [result, liveOutput, hunks, rejectedIds])
+
+  useEffect(() => {
+    setPrefs(readWritingPreferences())
+    const sync = () => setPrefs(readWritingPreferences())
+    window.addEventListener('virastar-prefs-change', sync)
+    return () => window.removeEventListener('virastar-prefs-change', sync)
+  }, [])
+
+  function updatePrefs(patch: Partial<WritingPreferences>) {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch }
+      saveWritingPreferences(next)
+      return next
+    })
+  }
 
   useEffect(() => {
     if (initialMode && MODES.some((m) => m.id === initialMode)) {
@@ -207,6 +232,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     setSourceSnapshot(text)
 
     try {
+      // runEdit automatically applies length, intensity & glossary preferences
       const res = await runEdit(text, targetMode, settings, (fullText) => {
         setLiveOutput(fullText)
       })
@@ -434,18 +460,80 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
           </div>
         </div>
 
-        {/* The One Primary Action */}
-        <button
-          type="button"
-          onClick={() => void handleEdit()}
-          disabled={busy || !input.trim()}
-          className="v-btn-primary w-full shrink-0 px-6 lg:w-auto"
-          title="اجرای ویرایش (⌘↵)"
-        >
-          <EditGlyph size={16} />
-          <span>{busy ? 'در حال ویرایش…' : 'ویرایش'}</span>
-        </button>
+        {/* The One Primary Action + Quiet Tuning Trigger */}
+        <div className="flex w-full items-center gap-2 lg:w-auto">
+          <button
+            type="button"
+            onClick={() => setShowTuning((v) => !v)}
+            aria-expanded={showTuning}
+            className={`v-chip shrink-0 text-xs ${
+              showTuning || prefs.length !== 'normal' || prefs.intensity !== 'balanced' || prefs.glossary.length > 0
+                ? 'border-brand text-brand'
+                : ''
+            }`}
+            title="تنظیم طول، شدت تغییر و واژه‌نامه"
+          >
+            <span>دقت و طول</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleEdit()}
+            disabled={busy || !input.trim()}
+            className="v-btn-primary flex-1 shrink-0 px-6 lg:flex-none"
+            title="اجرای ویرایش (⌘↵)"
+          >
+            <EditGlyph size={16} />
+            <span>{busy ? 'در حال ویرایش…' : 'ویرایش'}</span>
+          </button>
+        </div>
       </div>
+
+      {/* Collapsible Length / Intensity / Glossary Strip */}
+      {showTuning && (
+        <div className="glass-inset flex flex-wrap items-center justify-between gap-4 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-ink-soft">طول:</span>
+            {([
+              ['shorter', 'کوتاه‌تر'],
+              ['normal', 'عادی'],
+              ['longer', 'مفصل‌تر'],
+            ] as Array<[EditLength, string]>).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => updatePrefs({ length: val })}
+                className={`v-chip min-h-[32px] px-3 text-xs ${prefs.length === val ? 'v-chip-active' : ''}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-ink-soft">میزان تغییر:</span>
+            {([
+              ['light', 'فقط اصلاح'],
+              ['balanced', 'متعادل'],
+              ['full', 'بازنویسی کامل'],
+            ] as Array<[EditIntensity, string]>).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => updatePrefs({ intensity: val })}
+                className={`v-chip min-h-[32px] px-3 text-xs ${prefs.intensity === val ? 'v-chip-active' : ''}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {prefs.glossary.length > 0 && (
+            <span className="text-[11px] font-semibold text-brand">
+              {faNum(prefs.glossary.length)} واژهٔ قفل‌شده فعال است
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Subtle Error Strip */}
       {editError && (

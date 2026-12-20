@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "ویراستار — Virastar Persian Editor",
+  "version": "3.0.0",
+  "description": "ویرایش و بازنویسی فارسی در Gmail، LinkedIn، X و هر صفحهٔ وب با ۱۳ سبک نگارش.",
+  "permissions": ["contextMenus", "activeTab", "scripting", "storage"],
+  "host_permissions": ["https://virastar-edit.kharkhan.workers.dev/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ویراستار"
+  },
+  "commands": {
+    "virastar-rewrite": {
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      },
+      "description": "ویرایش متن انتخاب‌شده با ویراستار"
+    }
+  }
+}

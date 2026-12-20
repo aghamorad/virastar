@@ -13,7 +13,8 @@ let package = Package(
         .executableTarget(
             name: "VirastarMac",
             resources: [
-                .copy("Resources/modes.json")
+                .copy("Resources/modes.json"),
+                .copy("Resources/models.json")
             ]
         ),
         .testTarget(

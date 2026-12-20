@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>ویراستار</title>
+  <style>
+    body {
+      margin: 0;
+      width: 300px;
+      padding: 14px;
+      background: #0b1112;
+      color: #edf5f4;
+      font-family: Vazirmatn, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    h1 { margin: 0 0 8px; font-size: 16px; color: #2dd4bf; }
+    select, textarea, button {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 12px;
+      border: 1px solid rgba(190, 238, 233, 0.16);
+      background: #111a1c;
+      color: #edf5f4;
+      padding: 8px 10px;
+      font-size: 13px;
+      margin-bottom: 8px;
+      font-family: inherit;
+    }
+    button.primary {
+      background: #2dd4bf;
+      color: #06201e;
+      font-weight: 700;
+      border: none;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    #out { font-size: 13px; line-height: 1.8; white-space: pre-wrap; margin-top: 6px; }
+    .meta { display: flex; justify-content: space-between; font-size: 11px; color: #96b0ad; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1>ویراستار</h1>
+  <select id="mode"></select>
+  <textarea id="input" rows="4" placeholder="متن فارسی را اینجا بنویسید یا بچسبانید…"></textarea>
+  <button id="go" class="primary">ویرایش و کپی</button>
+  <div id="out"></div>
+  <div class="meta">
+    <span id="update-note">v3.0.0</span>
+    <span>Made by Morad</span>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -6,6 +6,7 @@
 // 5. Local Mac / Desktop OpenAI-compatible server (oMLX, Ollama, LM Studio)
 
 import type { WritingMode } from '../modes'
+import { buildConstraintSuffix, readWritingPreferences } from '../preferences'
 import { HARDENING_RULE, ONLINE_RULES, looksBroken, cleanOutput } from './editing'
 
 export { ONLINE_RULES, cleanOutput } from './editing'
@@ -281,24 +282,30 @@ export async function editOnline(
   mode: WritingMode,
   opts: OnlineOptions,
 ): Promise<string> {
+  // Apply user Length, Intensity, and Personal Glossary constraints transparently
+  const extra = buildConstraintSuffix(readWritingPreferences())
+  const effectiveMode: WritingMode = extra
+    ? { ...mode, instruction: `${mode.instruction}\n${extra}` }
+    : mode
+
   // 1. Explicit Direct Gemini API
   if (opts.backend === 'direct-gemini' && opts.geminiApiKey?.trim()) {
-    return callGeminiDirect(input, mode, opts.geminiApiKey.trim(), opts.model, opts.onPartial)
+    return callGeminiDirect(input, effectiveMode, opts.geminiApiKey.trim(), opts.model, opts.onPartial)
   }
 
   // 2. Explicit Direct Groq API
   if (opts.backend === 'direct-groq' && opts.groqApiKey?.trim()) {
-    return callGroqDirect(input, mode, opts.groqApiKey.trim(), opts.model, opts.onPartial)
+    return callGroqDirect(input, effectiveMode, opts.groqApiKey.trim(), opts.model, opts.onPartial)
   }
 
   // 3. Local Mac / Desktop server (oMLX, Ollama, LM Studio)
   if (opts.backend === 'local-ollama' && opts.customEndpoint?.trim()) {
-    return callCustomEndpoint(input, mode, opts.customEndpoint.trim(), opts.customModel, opts.onPartial)
+    return callCustomEndpoint(input, effectiveMode, opts.customEndpoint.trim(), opts.customModel, opts.onPartial)
   }
 
   // 4. Cloudflare Worker (Hosted Workers AI, BYO Cloudflare Token pass-through, or Custom Worker)
   const endpoint = opts.endpoint.replace(/\/+$/, '')
-  const system = `${mode.instruction}\n\n${ONLINE_RULES}`
+  const system = `${effectiveMode.instruction}\n\n${ONLINE_RULES}`
   const userContent = `متن زیر را بدون هیچ توضیح اضافه، مقدمه یا گیومه، فقط به سبک «${mode.label}» بازنویسی کن:\n\n${input}`
 
   const extraHeaders: Record<string, string> = {}

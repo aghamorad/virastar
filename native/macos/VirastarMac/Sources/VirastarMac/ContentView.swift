@@ -19,13 +19,19 @@ enum NavTab: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var history: HistoryStore
+    @EnvironmentObject private var prefs: PreferencesStore
+    @EnvironmentObject private var updater: SelfUpdater
     @AppStorage("virastar.offlineOnly") private var offlineOnly = false
     @AppStorage("virastar.sidebarHidden") private var sidebarHidden = false
 
     @State private var modes: [WritingMode] = WritingMode.loadBundled()
+    @State private var localModels: [LocalPersianModel] = LocalPersianModel.loadBundled()
+    @State private var newGlossaryTerm = ""
+    @State private var copiedModelID: String?
     @State private var activeTab: NavTab = .editor
     @State private var selectedModeID: String = "tashih"
     @State private var showAllModes = false
+    @State private var showTuning = false
     @State private var draftText = ""
     @State private var sourceSnapshot = ""
     @State private var outputText = ""
@@ -33,6 +39,8 @@ struct ContentView: View {
     @State private var lastWasOnline = false
     @State private var hasResult = false
     @State private var isWorking = false
+    @State private var isComparing = false
+    @State private var compareItems: [(mode: WritingMode, text: String)] = []
     @State private var copied = false
     @State private var saved = false
 
@@ -163,6 +171,30 @@ struct ContentView: View {
     // MARK: - Floating Workspace Glass Sheet (26pt continuous radius)
     private var workspaceSheet: some View {
         VStack(spacing: 0) {
+            if let info = updater.available, !updater.dismissed {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                    Text(updater.statusMessage ?? "نسخهٔ جدید ویراستار (\(info.version)) آمادهٔ نصب است.")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button(updater.isInstalling ? "در حال نصب…" : "به‌روزرسانی و نصب") {
+                        Task { await updater.installAvailableUpdate() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(updater.isInstalling)
+                    Button("بعداً") {
+                        updater.dismissed = true
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(NeyshaburPalette.highlight(colorScheme))
+                Divider().overlay(NeyshaburPalette.hairline(colorScheme))
+            }
             switch activeTab {
             case .editor:
                 editorContent
@@ -239,6 +271,18 @@ struct ContentView: View {
                 Spacer(minLength: 8)
 
                 Button {
+                    showTuning.toggle()
+                } label: {
+                    Text("دقت و طول")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .foregroundStyle(showTuning ? NeyshaburPalette.accent(colorScheme) : .primary)
+                        .background(NeyshaburPalette.insetFill(colorScheme), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
                     Task { await runRewrite() }
                 } label: {
                     HStack(spacing: 6) {
@@ -257,6 +301,31 @@ struct ContentView: View {
                 .disabled(isWorking || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
+            if showTuning {
+                HStack(spacing: 16) {
+                    Picker("طول", selection: $prefs.data.length) {
+                        ForEach(EditLength.allCases) { len in
+                            Text(len.label).tag(len)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 260)
+
+                    Picker("شدت", selection: $prefs.data.intensity) {
+                        ForEach(EditIntensity.allCases) { lvl in
+                            Text(lvl.label).tag(lvl)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 280)
+
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
             Divider().overlay(NeyshaburPalette.hairline(colorScheme))
 
             HStack(spacing: 14) {
@@ -264,6 +333,44 @@ struct ContentView: View {
                 outputPane
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !compareItems.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("مقایسهٔ ۳ لحن")
+                            .font(.caption.weight(.bold))
+                        Spacer()
+                        Button("بستن") { compareItems = [] }
+                            .buttonStyle(.plain)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        ForEach(compareItems, id: \.mode.id) { item in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.mode.label)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                                Text(item.text)
+                                    .font(.caption)
+                                    .lineLimit(3)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Button("انتخاب") {
+                                    selectedModeID = item.mode.id
+                                    outputText = item.text
+                                    hasResult = true
+                                    outputView = "diff"
+                                }
+                                .buttonStyle(.plain)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                            }
+                            .padding(10)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+                }
+            }
         }
         .padding(18)
     }
@@ -406,6 +513,14 @@ struct ContentView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .disabled(!hasResult)
+
+                Button(isComparing ? "مقایسه…" : "۳ لحن") {
+                    Task { await runCompareThree() }
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                .disabled(isComparing || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Spacer()
 
@@ -559,41 +674,127 @@ struct ContentView: View {
     }
 
     private var settingsContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("تنظیمات")
-                .font(.custom("Avenir Next", size: 22).weight(.bold))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text("تنظیمات")
+                        .font(.custom("Avenir Next", size: 22).weight(.bold))
+                    Spacer()
+                    Button("بررسی به‌روزرسانی") {
+                        Task { await updater.checkQuietly() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
 
-            Toggle("فقط حالت آفلاین (قواعد فارسی، بدون اینترنت)", isOn: $offlineOnly)
-                .toggleStyle(.switch)
+                Toggle("فقط حالت آفلاین (قواعد فارسی، بدون اینترنت)", isOn: $offlineOnly)
+                    .toggleStyle(.switch)
 
-            Text("وقتی این گزینه خاموش باشد، ویراستار از سرویس ابری هوشمند استفاده می‌کند و در صورت نبود اینترنت خودکار روی قواعد فارسی برمی‌گردد.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                Divider().overlay(NeyshaburPalette.hairline(colorScheme))
 
-            Divider().overlay(NeyshaburPalette.hairline(colorScheme))
+                // Personal Glossary
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("واژه‌نامهٔ من (واژه‌های قفل‌شده)")
+                        .font(.subheadline.weight(.bold))
+                    HStack {
+                        TextField("نام خاص یا اصطلاح…", text: $newGlossaryTerm)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit {
+                                prefs.addGlossaryTerm(newGlossaryTerm)
+                                newGlossaryTerm = ""
+                            }
+                        Button("افزودن") {
+                            prefs.addGlossaryTerm(newGlossaryTerm)
+                            newGlossaryTerm = ""
+                        }
+                    }
+                    if !prefs.data.glossary.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(prefs.data.glossary, id: \.self) { term in
+                                HStack(spacing: 4) {
+                                    Text(term).font(.caption)
+                                    Button {
+                                        prefs.removeGlossaryTerm(term)
+                                    } label: {
+                                        Image(systemName: "xmark").font(.system(size: 9))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(NeyshaburPalette.highlight(colorScheme), in: Capsule())
+                            }
+                        }
+                    }
+                }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("ویرایش از داخل برنامه‌های دیگر")
-                    .font(.subheadline.weight(.bold))
-                Text("در Mail، Notes، Safari یا Word متن را انتخاب کنید و از منوی Services گزینهٔ «ویرایش با ویراستار» را بزنید.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Divider().overlay(NeyshaburPalette.hairline(colorScheme))
+
+                // Local Persian Model Catalog (Base: IbnSina 3B)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("مدل‌های محلی فارسی (پایه: IbnSina 3B)")
+                        .font(.subheadline.weight(.bold))
+                    ForEach(localModels) { model in
+                        let selected = prefs.data.preferredLocalModelID == model.id
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(model.persianName)
+                                    .font(.caption.weight(.bold))
+                                Text("\(model.params) · \(model.sizeApprox)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button(selected ? "فعال" : "انتخاب پایه") {
+                                    prefs.data.preferredLocalModelID = model.id
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            Text(model.tagline)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                Button(copiedModelID == model.id ? "کپی شد" : "کپی دستور دانلود") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(model.ollamaCmd, forType: .string)
+                                    copiedModelID = model.id
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        copiedModelID = nil
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+
+                                if let url = URL(string: model.hfUrl) {
+                                    Link("Hugging Face ←", destination: url)
+                                        .font(.caption2.weight(.semibold))
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(
+                            selected ? NeyshaburPalette.highlight(colorScheme) : NeyshaburPalette.insetFill(colorScheme),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                    }
+                }
+
+                Divider().overlay(NeyshaburPalette.hairline(colorScheme))
+
+                HStack {
+                    Text("Virastar for macOS v\(SelfUpdater.currentVersion) — ⌃⌥V")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("Made by Morad")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
-
-            Spacer()
-
-            HStack {
-                Text("Virastar for macOS — Neyshabur Turquoise Edition")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("Made by Morad")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
+            .padding(24)
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func runRewrite() async {
@@ -602,11 +803,34 @@ struct ContentView: View {
         isWorking = true
         sourceSnapshot = trimmed
         defer { isWorking = false }
-        let res = await VirastarClient.rewrite(text: trimmed, mode: activeMode, offlineOnly: offlineOnly)
+        let res = await VirastarClient.rewrite(
+            text: trimmed,
+            mode: activeMode,
+            offlineOnly: offlineOnly,
+            extraInstruction: prefs.constraintSuffix()
+        )
         outputText = res.text
         lastWasOnline = res.isOnline
         hasResult = true
         outputView = "diff"
+    }
+
+    private func runCompareThree() async {
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isComparing = true
+        defer { isComparing = false }
+        let targets = ["rasmi", "edari", "khodmani", "adabi"]
+            .filter { $0 != selectedModeID }
+            .prefix(3)
+            .compactMap { id in modes.first(where: { $0.id == id }) }
+        var collected: [(mode: WritingMode, text: String)] = []
+        let suffix = prefs.constraintSuffix()
+        for m in targets {
+            let r = await VirastarClient.rewrite(text: trimmed, mode: m, offlineOnly: offlineOnly, extraInstruction: suffix)
+            collected.append((m, r.text))
+        }
+        compareItems = collected
     }
 
     private func glassBackground(radius: CGFloat) -> some View {
