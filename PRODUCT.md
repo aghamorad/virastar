@@ -18,4 +18,4 @@ You open Virastar and land straight on a clean writing folio. Write or dictate i
 - **The 75-Year-Old Rule (`grandparent-ergonomics`):** Zero mandatory setup on launch; plain Persian labels; `>= 44px` touch targets; advanced API/local-server options tucked cleanly inside a single collapsed Advanced disclosure.
 - **Persistent Credit:** Subtle `"Made by Morad"` credit line in the sidebar footer and Settings About card.
 - **Self-Update Check:** Quiet background check against GitHub Releases (`aghamorad/virastar`) with a dismissible update bar.
-- **More Apps by Morad:** Non-intrusive links in Settings About (strictly excluding private `RANT`).
+- **More Apps by Morad:** Non-intrusive links in Settings About (public apps only).

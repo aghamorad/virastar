@@ -195,7 +195,7 @@ export function SettingsScreen() {
                 addGlossaryTerm()
               }
             }}
-            placeholder="مثلاً: ویراستار، کاشانهٔ صالح، هیلتی…"
+            placeholder="مثلاً: حافظ، فردوسی، شیراز…"
           />
           <button type="button" onClick={addGlossaryTerm} className="v-btn-ghost shrink-0">
             افزودن

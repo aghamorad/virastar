@@ -970,7 +970,7 @@ struct ContentView: View {
                     Text("واژه‌نامهٔ من (واژه‌های قفل‌شده)")
                         .font(.subheadline.weight(.bold))
                     HStack(spacing: 8) {
-                        TextField("مثلاً: ویراستار، هیلتی، کاشانهٔ صالح…", text: $newGlossaryTerm)
+                        TextField("مثلاً: حافظ، فردوسی، شیراز…", text: $newGlossaryTerm)
                             .textFieldStyle(.plain)
                             .font(VirastarFont.regular(13))
                             .padding(.horizontal, 14)
