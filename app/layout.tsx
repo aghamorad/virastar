@@ -36,7 +36,7 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  themeColor: '#efe7df',
+  themeColor: '#edf2f1',
   width: 'device-width',
   initialScale: 1,
   // Let the app paint under the notch/home indicator so the CSS safe-area
@@ -49,10 +49,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="fa" dir="rtl" suppressHydrationWarning data-scroll-behavior="smooth">
       <body className={`${vazirmatn.variable} min-h-dvh bg-paper font-sans text-ink antialiased`}>
         <script
-          // Apply the saved theme before first paint so the page never flashes
-          // in the wrong mood.
+          // Apply the saved theme before first paint (migrating legacy v2 palette names).
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem('${THEME_STORAGE_KEY}')||'virastar';document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','virastar');}})();`,
+            __html: `(function(){try{var raw=localStorage.getItem('${THEME_STORAGE_KEY}');var t=(raw==='dark'||raw==='shabnevis'||raw==='cyber-tehran')?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','light');}})();`,
           }}
         />
         <ScreenShell>{children}</ScreenShell>

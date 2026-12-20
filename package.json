@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/core.test.ts"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",

@@ -1,4 +1,22 @@
-# Virastar v2.0.1 — Active Project Handoff (2026-12-02)
+# Virastar v3.0 Reboot — Active Project Handoff (2026-12-20)
+
+## Direction & Aesthetic
+- **Identity:** **Neyshabur Turquoise & Obsidian Ink** (Light `#edf2f1` / `#0b7a75`, Dark `#0b1112` / `#2dd4bf`), inheriting **Housekeeper's** Hovering Multi-Sheet Liquid Glass discipline (separated `26pt` rounded glass sheets, `14pt` open gap, hideable sidebar, one primary action, zero nested cards, zero emoji icons, `0.0%` idle CPU).
+- **Verified in this pass:**
+  1. `shared/modes.json` — single canonical source of truth for all 13 Persian writing modes (consumed by both Web `domain/modes.ts` and native macOS `VirastarMac`).
+  2. `domain/diff.ts` — word-level LCS diff engine with per-hunk accept/reject.
+  3. `domain/persian.ts` — fixed Arabic-Indic digit offset bug (`0x0630` → `0x0660`, previously turning `١٢٣` into Syriac `ܡܢܣ`!).
+  4. `tests/core.test.ts` — `npm test` (6/6 pass).
+  5. Web Studio overhaul: `/` opens straight into `EditorScreen` (no landing page, no fake HTML keyboard `PersianKeyboard.tsx` — moved to `~/.Trash`), 6 quick tone pills + 13-style popover, live clickable word-level diff, collapsed `SettingsScreen` (down from 1,308 lines), hideable sidebar, 2 cohesive themes (`light`/`dark`), `0 BAN / 0 WARN` anti-slop scan, visually verified on Desktop Light, Desktop Dark, and Mobile `390×844`.
+  6. `native/macos/VirastarMac` — native Swift 6 / SwiftUI macOS app (`swift build` succeeded cleanly in 5.85s) with transparent outer `NSWindow`, two hovering glass sheets, menu-bar quick rewriter (`MenuBarExtra`), bundled `modes.json`, and offline `PersianNormalizer.swift`.
+- **Remaining optional next steps:**
+  - Redeploy `worker/` on Cloudflare (`npx wrangler login && npx wrangler deploy`) so `/transcribe` Whisper and newer models are live.
+  - Package `VirastarMac` as a signed `.app` bundle / global hotkey service (`⌘⇧V` selected-text rewrite in any Mac app).
+  - Replace mobile raw-button keyboards with Share Sheet / clipboard quick-rewrite companions consuming `shared/modes.json`.
+
+---
+
+# Virastar v2.0.1 — Previous Handoff (2026-12-02)
 
 ## Objective
 Ship Virastar (`aghamorad/virastar`) across Web, Android (`.apk`), and iOS (`.ipa`) with:

@@ -1,5 +1,5 @@
-import { HomeScreen } from '@/components/home/HomeScreen'
+import { EditorScreen } from '@/components/editor/EditorScreen'
 
 export default function HomePage() {
-  return <HomeScreen />
+  return <EditorScreen />
 }

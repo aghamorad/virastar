@@ -20,7 +20,7 @@ export function normalizeChars(text: string): string {
     .replace(/ك/g, 'ک')
     .replace(/ة/g, 'ه')
     .replace(/[ً-ْٰ]/g, '') // tashkeel / superscript alef
-    .replace(/[٠-٩]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0x0630 + 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0x0660 + 0x06f0))
     .replace(/ـ/g, '') // tatweel / kashida — "fake" justification marks
     .replace(/[​‎‏]/g, '') // ZWSP / LRM / RLM, invisible but messy
 }

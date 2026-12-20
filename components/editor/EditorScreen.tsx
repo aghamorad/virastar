@@ -1,9 +1,9 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import Link from 'next/link'
-import { MODES, getMode } from '@/domain/modes'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { MODES, QUICK_MODE_IDS, getMode } from '@/domain/modes'
 import { runEdit, type EditResult } from '@/domain/engine'
+import { applyHunkChoices, buildDiffHunks, countChanges } from '@/domain/diff'
 import { useSettings } from '@/hooks/useSettings'
 import { useHistory } from '@/hooks/useHistory'
 import { useDictation } from '@/hooks/useDictation'
@@ -11,63 +11,28 @@ import { useActiveTheme } from '@/hooks/useActiveTheme'
 import { playTactileSound } from '@/domain/audioFeedback'
 import { clearDraft, readDraft } from '@/services/draft'
 import { syncSettingsToNativeKeyboard } from '@/services/nativeBridge'
-import { Star } from '../Star'
 import { ModeGlyph } from './ModeGlyph'
 import {
   CheckGlyph,
+  ChevronDownGlyph,
   CloseGlyph,
   CopyGlyph,
   EditGlyph,
-  KeyboardGlyph,
   MicGlyph,
   PasteGlyph,
   SaveGlyph,
   ShareGlyph,
-  SlidersGlyph,
 } from '../Glyphs'
-import { PersianKeyboard } from './PersianKeyboard'
 
-const PROMPT_SUGGESTIONS = [
-  {
-    title: 'نامه به مدیریت',
-    modeId: 'edari',
-    text: 'سلام آقای مدیر میخواستم برای هفته بعد سه شنبه و چهارشنبه مرخصی بگیرم کار شخصی دارم اگه ممکنه موافقت کنین ممنون.',
-  },
-  {
-    title: 'پیام رسمی به استاد',
-    modeId: 'rasmi',
-    text: 'استاد سلام خسته نباشین من پروژه درسیتون رو ایمیل کردم دیدینش؟ کی نمره‌ها رو میدین؟ مرسی.',
-  },
-  {
-    title: 'لایحه اعتراضی حقوقی',
-    modeId: 'hoghooghi',
-    text: 'رای دادگاه اصلا عادلانه نیست مدارک من دیده نشده و من به این حکم اعتراض دارم لطفا پرونده دوباره بررسی بشه.',
-  },
-  {
-    title: 'چت دوستانه با رفیق',
-    modeId: 'khodmani',
-    text: 'سلام کجایی پسر خبری ازت نیست بیا فردا بریم بیرون یه قهوه‌ای بخوریم حرف بزنیم دلم برات تنگ شده.',
-  },
-]
-
-const CATEGORY_MAP: Record<'divan' | 'adab' | 'kooche', string[]> = {
-  divan: ['tashih', 'rasmi', 'edari', 'hoghooghi', 'divani'],
-  adab: ['adabi', 'daneshgahi', 'shaeraneh'],
-  kooche: ['khodmani', 'lati', 'taaroofi', 'pachelhkhor', 'naslezed'],
-}
-
-function categoryForMode(id: string): 'divan' | 'adab' | 'kooche' {
-  if (CATEGORY_MAP.adab.includes(id)) return 'adab'
-  if (CATEGORY_MAP.kooche.includes(id)) return 'kooche'
-  return 'divan'
-}
+const SAMPLE_DRAFT =
+  'سلام استاد خسته نباشین من تمرین این هفته رو فرستادم میخواستم بپرسم کی جواب میدین ممنون.'
 
 function faNum(n: number): string {
   return n.toLocaleString('fa-IR')
 }
 
 function countWords(s: string): number {
-  const m = s.match(/[؀-ۿ][؀-ۿ‌]*/g)
+  const m = s.match(/[\u0600-\u06FF][\u0600-\u06FF\u200C]*/g)
   return m ? m.length : 0
 }
 
@@ -77,122 +42,99 @@ function formatSeconds(sec: number): string {
   return `${faNum(m)}:${s < 10 ? '۰' : ''}${faNum(s)}`
 }
 
-function dictationEngineShortLabel(engine?: string): string {
-  if (engine === 'auto' || !engine) return 'خودکار (هوشمند)'
-  if (engine === 'device') return 'گفتار زندهٔ دستگاه'
-  if (engine === 'whisper-offline') return 'ویسپر آفلاین'
-  if (engine === 'gemini-audio') return 'جمینی صوتی'
-  if (engine === 'groq-whisper') return 'Groq ویسپر'
-  return 'ویسپر کلودفلر'
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      const ok = document.execCommand('copy')
+      ta.remove()
+      return ok
+    } catch {
+      return false
+    }
+  }
 }
 
 export function EditorScreen({ initialMode }: { initialMode?: string }) {
-  const validInitial = initialMode && MODES.some((m) => m.id === initialMode) ? initialMode : 'tashih'
+  const validInitial =
+    initialMode && MODES.some((m) => m.id === initialMode) ? initialMode : 'tashih'
   const [modeId, setModeId] = useState<string>(validInitial)
-  const [category, setCategory] = useState<'divan' | 'adab' | 'kooche'>(() =>
-    categoryForMode(validInitial),
-  )
+  const [showAllModes, setShowAllModes] = useState(false)
   const [input, setInput] = useState('')
+  const [sourceSnapshot, setSourceSnapshot] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<EditResult | null>(null)
   const [liveOutput, setLiveOutput] = useState('')
+  const [outputView, setOutputView] = useState<'diff' | 'clean'>('diff')
+  const [rejectedIds, setRejectedIds] = useState<Set<number>>(new Set())
   const [copied, setCopied] = useState(false)
   const [saved, setSaved] = useState(false)
-  const [showDiff, setShowDiff] = useState(false)
-  const [showKeyboard, setShowKeyboard] = useState(false)
-  const [zenMode, setZenMode] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
 
   const activeTheme = useActiveTheme()
-  const [settings, saveSettings] = useSettings()
+  const [settings] = useSettings()
   const { add } = useHistory()
-  const resultRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const dictation = useDictation(settings)
+  const pickerRef = useRef<HTMLDivElement>(null)
   const anchorRef = useRef<{ before: string; after: string } | null>(null)
   const latestInputRef = useRef(input)
   latestInputRef.current = input
 
+  const dictation = useDictation(settings)
   const mode = getMode(modeId)
   const words = countWords(input)
+
+  const isQuickMode = (QUICK_MODE_IDS as readonly string[]).includes(modeId)
+  const quickModes = useMemo(
+    () => QUICK_MODE_IDS.map((id) => getMode(id)),
+    [],
+  )
+
+  const hunks = useMemo(() => {
+    if (!result?.output) return []
+    return buildDiffHunks(sourceSnapshot, result.output)
+  }, [sourceSnapshot, result])
+
+  const changeCount = useMemo(() => countChanges(hunks), [hunks])
+
+  const finalOutput = useMemo(() => {
+    if (!result?.output) return liveOutput
+    if (rejectedIds.size === 0) return result.output
+    return applyHunkChoices(hunks, rejectedIds)
+  }, [result, liveOutput, hunks, rejectedIds])
 
   useEffect(() => {
     if (initialMode && MODES.some((m) => m.id === initialMode)) {
       setModeId(initialMode)
-      setCategory(categoryForMode(initialMode))
     }
   }, [initialMode])
 
-  function selectMode(nextId: string) {
-    setModeId(nextId)
-    setCategory(categoryForMode(nextId))
-    syncSettingsToNativeKeyboard(settings, nextId)
-  }
-
-  function insertAtCursor(text: string) {
-    playTactileSound(activeTheme, text === '\u200c' ? 'special' : 'tap')
-    const el = inputRef.current
-    if (!el) {
-      setInput((prev) => prev + text)
-      return
-    }
-    const start = el.selectionStart
-    const end = el.selectionEnd
-    const val = el.value
-    const next = val.substring(0, start) + text + val.substring(end)
-    setInput(next)
-    requestAnimationFrame(() => {
-      el.focus()
-      const newPos = start + text.length
-      el.setSelectionRange(newPos, newPos)
-    })
-  }
-
-  function backspaceAtCursor() {
-    playTactileSound(activeTheme, 'tap')
-    const el = inputRef.current
-    if (!el) {
-      setInput((prev) => prev.slice(0, -1))
-      return
-    }
-    const start = el.selectionStart
-    const end = el.selectionEnd
-    const val = el.value
-    if (start === end) {
-      if (start > 0) {
-        const next = val.substring(0, start - 1) + val.substring(end)
-        setInput(next)
-        requestAnimationFrame(() => {
-          el.focus()
-          el.setSelectionRange(start - 1, start - 1)
-        })
-      }
-    } else {
-      const next = val.substring(0, start) + val.substring(end)
-      setInput(next)
-      requestAnimationFrame(() => {
-        el.focus()
-        el.setSelectionRange(start, start)
-      })
-    }
-  }
-
-  // Global keyboard shortcuts (Cmd/Ctrl+Enter to edit, Cmd/Ctrl+Shift+C to copy)
+  // Close the "all styles" popover on outside click or Escape
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        e.preventDefault()
-        void handleEdit()
-      }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'c' || e.key === 'C')) {
-        if (result?.output) {
-          e.preventDefault()
-          void handleCopy()
-        }
+    if (!showAllModes) return
+    const onPointer = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setShowAllModes(false)
       }
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAllModes(false)
+    }
+    window.addEventListener('mousedown', onPointer)
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
+    return () => {
+      window.removeEventListener('mousedown', onPointer)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [showAllModes])
 
   // Pick up draft handed off from History
   useEffect(() => {
@@ -205,31 +147,93 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Keyboard shortcuts: Cmd/Ctrl+Enter to edit, Cmd/Ctrl+Shift+C to copy
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault()
+        void handleEdit()
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'c' || e.key === 'C')) {
+        if (finalOutput) {
+          e.preventDefault()
+          void handleCopy()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  function selectMode(nextId: string) {
+    setModeId(nextId)
+    setShowAllModes(false)
+    syncSettingsToNativeKeyboard(settings, nextId)
+  }
+
+  function insertAtCursor(text: string) {
+    playTactileSound(activeTheme, text === '\u200c' ? 'special' : 'tap')
+    const el = inputRef.current
+    if (!el) {
+      setInput((prev) => prev + text)
+      return
+    }
+    const start = el.selectionStart
+    const end = el.selectionEnd
+    const next = el.value.substring(0, start) + text + el.value.substring(end)
+    setInput(next)
+    requestAnimationFrame(() => {
+      el.focus()
+      const pos = start + text.length
+      el.setSelectionRange(pos, pos)
+    })
+  }
+
   async function handleEdit(overrideModeId?: string, overrideText?: string) {
     const text = (overrideText ?? latestInputRef.current).trim()
     const targetMode = overrideModeId ?? modeId
     if (!text || busy) return
     playTactileSound(activeTheme, 'action')
     setBusy(true)
+    setEditError(null)
     setCopied(false)
     setSaved(false)
     setLiveOutput('')
+    setRejectedIds(new Set())
+    setSourceSnapshot(text)
 
     try {
-      // onPartial receives the full accumulated text, not a delta chunk
       const res = await runEdit(text, targetMode, settings, (fullText) => {
         setLiveOutput(fullText)
       })
       setResult(res)
+      setOutputView('diff')
       playTactileSound(activeTheme, 'special')
-      requestAnimationFrame(() => {
-        resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-      })
     } catch (err) {
-      console.error('Edit error:', err)
+      setEditError(err instanceof Error ? err.message : 'در ویرایش متن خطایی پیش آمد.')
     } finally {
       setBusy(false)
     }
+  }
+
+  function toggleHunk(id: number) {
+    playTactileSound(activeTheme, 'tap')
+    setRejectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function handleApplyToDraft() {
+    if (!finalOutput) return
+    playTactileSound(activeTheme, 'special')
+    setInput(finalOutput)
+    setResult(null)
+    setLiveOutput('')
+    setSourceSnapshot('')
+    setRejectedIds(new Set())
   }
 
   function handleClear() {
@@ -237,53 +241,48 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     setInput('')
     setResult(null)
     setLiveOutput('')
+    setSourceSnapshot('')
+    setRejectedIds(new Set())
+    setEditError(null)
   }
 
   async function handlePaste() {
     try {
       const text = await navigator.clipboard.readText()
-      if (text) {
-        insertAtCursor(text)
-        playTactileSound(activeTheme, 'tap')
-      }
+      if (text) insertAtCursor(text)
     } catch {
-      /* clipboard denied */
+      /* clipboard permission denied */
     }
   }
 
   async function handleCopy() {
-    if (!result?.output) return
+    if (!finalOutput) return
     playTactileSound(activeTheme, 'special')
-    const ok = await copyText(result.output)
+    const ok = await copyText(finalOutput)
     if (ok) {
       setCopied(true)
-      setTimeout(() => setCopied(false), 2200)
+      setTimeout(() => setCopied(false), 2000)
     }
   }
 
   function handleSave() {
-    if (!result) return
+    if (!result || !finalOutput) return
     playTactileSound(activeTheme, 'special')
     add({
-      input,
-      output: result.output,
+      input: sourceSnapshot || input,
+      output: finalOutput,
       modeId,
       engine: result.engine,
     })
     setSaved(true)
-    setTimeout(() => setSaved(false), 2200)
+    setTimeout(() => setSaved(false), 2000)
   }
 
   function handleShare() {
-    if (!result?.output) return
+    if (!finalOutput) return
     playTactileSound(activeTheme, 'special')
     if (navigator.share) {
-      navigator
-        .share({
-          title: `ویراستار — ${mode.label}`,
-          text: result.output,
-        })
-        .catch(() => {})
+      navigator.share({ title: `ویراستار — ${mode.label}`, text: finalOutput }).catch(() => {})
     } else {
       void handleCopy()
     }
@@ -297,17 +296,13 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     }
     const el = inputRef.current
     if (el) {
-      const start = el.selectionStart
-      const end = el.selectionEnd
-      const val = el.value
       anchorRef.current = {
-        before: val.substring(0, start),
-        after: val.substring(end),
+        before: el.value.substring(0, el.selectionStart),
+        after: el.value.substring(el.selectionEnd),
       }
     } else {
       anchorRef.current = { before: input, after: '' }
     }
-
     dictation.start(
       (transcript, isFinal) => {
         const anchor = anchorRef.current
@@ -328,167 +323,173 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     )
   }
 
-  const drawerModes = MODES.filter((m) => CATEGORY_MAP[category].includes(m.id))
+  const engineLabel =
+    result?.engine === 'online'
+      ? 'هوش مصنوعی ابری'
+      : result?.engine === 'offline'
+        ? 'آفلاین / قواعد فارسی'
+        : null
 
   return (
-    <div className={`mx-auto space-y-6 ${zenMode ? 'max-w-4xl' : 'max-w-5xl'}`}>
-      {/* Integrated Sheet Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-        <div className="min-w-0">
-          <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
-            میز ویرایش و بازنویسی
-          </h1>
-          <p className="mt-0.5 text-xs text-ink-soft sm:text-sm">
-            بنویسید یا بگویید، لحن را انتخاب کنید و متن پیراسته تحویل بگیرید.
-          </p>
-        </div>
+    <div className="mx-auto flex max-w-6xl flex-col gap-5">
+      {/* Calm Single-Line Tone Bar + Primary Action */}
+      <div className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible lg:pb-0">
+          {quickModes.map((m) => {
+            const active = m.id === modeId
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  selectMode(m.id)
+                  playTactileSound(activeTheme, 'tap')
+                }}
+                aria-pressed={active}
+                className={`v-chip text-xs sm:text-[13px] ${active ? 'v-chip-active' : ''}`}
+              >
+                <ModeGlyph modeId={m.id} size={14} />
+                <span>{m.label}</span>
+              </button>
+            )
+          })}
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setZenMode(!zenMode)
-              playTactileSound(activeTheme, 'tap')
-            }}
-            className={`v-chip text-xs ${zenMode ? 'v-chip-active' : ''}`}
-          >
-            <span>{zenMode ? 'نمایش سبک‌ها' : 'حالت تمرکز'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 13-Mode Style Selector Drawer */}
-      {!zenMode && (
-        <section className="space-y-3.5" aria-label="انتخاب سبک نگارش">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'divan', label: 'دیوان و رسمی (۵)' },
-                  { id: 'adab', label: 'ادبی و علمی (۳)' },
-                  { id: 'kooche', label: 'صمیمی و طنز (۵)' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setCategory(tab.id)
-                    playTactileSound(activeTheme, 'tap')
-                  }}
-                  className={`v-chip text-xs ${category === tab.id ? 'v-chip-active' : ''}`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
+          {/* All 13 Styles Popover */}
+          <div className="relative" ref={pickerRef}>
             <button
               type="button"
-              onClick={() => {
-                const sample =
-                  PROMPT_SUGGESTIONS.find((s) => s.modeId === modeId) ?? PROMPT_SUGGESTIONS[0]
-                setInput(sample.text)
-                playTactileSound(activeTheme, 'special')
-              }}
-              className="v-btn-ghost min-h-[38px] px-3.5 py-1.5 text-xs"
+              onClick={() => setShowAllModes((v) => !v)}
+              aria-expanded={showAllModes}
+              className={`v-chip text-xs sm:text-[13px] ${!isQuickMode ? 'v-chip-active' : ''}`}
             >
-              درج متن نمونه
+              <span>{!isQuickMode ? mode.label : 'سایر سبک‌ها'}</span>
+              <ChevronDownGlyph size={13} />
             </button>
-          </div>
 
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
-            {drawerModes.map((m) => {
-              const isActive = m.id === modeId
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    selectMode(m.id)
-                    playTactileSound(activeTheme, 'tap')
-                  }}
-                  aria-pressed={isActive}
-                  className={`flex min-h-[60px] flex-col items-start justify-center rounded-2xl border px-3.5 py-2.5 text-start transition-colors cursor-pointer ${
-                    isActive
-                      ? 'border-brand bg-highlight text-ink'
-                      : 'border-border bg-paper-deep text-ink hover:border-brand/40 hover:bg-surface'
-                  }`}
-                >
-                  <div className="flex w-full items-center gap-2">
-                    <ModeGlyph modeId={m.id} size={16} className="shrink-0 text-brand" />
-                    <span className="truncate text-sm font-bold text-ink">{m.label}</span>
-                  </div>
-                  <span className="mt-0.5 line-clamp-1 text-[11px] text-ink-soft">
-                    {m.tagline}
-                  </span>
-                </button>
-              )
-            })}
+            {showAllModes && (
+              <div
+                className="glass-sheet-strong absolute right-0 top-12 z-40 w-[min(90vw,340px)] p-3"
+                role="dialog"
+                aria-label="همهٔ سبک‌های نگارش"
+              >
+                <p className="mb-2 px-1 text-xs font-bold text-ink-soft">
+                  همهٔ {faNum(MODES.length)} سبک نگارش
+                </p>
+                <div className="grid max-h-[300px] grid-cols-2 gap-1.5 overflow-y-auto">
+                  {MODES.map((m) => {
+                    const active = m.id === modeId
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => selectMode(m.id)}
+                        className={`flex min-h-[50px] flex-col items-start justify-center rounded-2xl border px-3 py-2 text-start transition-colors cursor-pointer ${
+                          active
+                            ? 'border-brand bg-highlight text-ink'
+                            : 'border-border bg-paper-deep text-ink hover:border-brand/40'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 text-xs font-bold">
+                          <ModeGlyph modeId={m.id} size={14} className="shrink-0 text-brand" />
+                          <span className="truncate">{m.label}</span>
+                        </span>
+                        <span className="mt-0.5 truncate text-[11px] text-ink-soft">
+                          {m.tagline}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </div>
+        </div>
 
-          <p className="text-xs leading-relaxed text-ink-soft">
-            <span className="font-bold text-brand">{mode.label}: </span>
-            {mode.description}
-          </p>
-        </section>
+        {/* The One Primary Action */}
+        <button
+          type="button"
+          onClick={() => void handleEdit()}
+          disabled={busy || !input.trim()}
+          className="v-btn-primary w-full shrink-0 px-6 lg:w-auto"
+          title="اجرای ویرایش (⌘↵)"
+        >
+          <EditGlyph size={16} />
+          <span>{busy ? 'در حال ویرایش…' : 'ویرایش'}</span>
+        </button>
+      </div>
+
+      {/* Subtle Error Strip */}
+      {editError && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-paper-deep px-4 py-2.5 text-xs text-ink">
+          <span className="font-semibold" style={{ color: 'var(--color-danger)' }}>
+            {editError}
+          </span>
+          <button
+            type="button"
+            onClick={() => setEditError(null)}
+            className="p-1 text-ink-soft hover:text-ink cursor-pointer"
+            aria-label="بستن"
+          >
+            <CloseGlyph size={14} />
+          </button>
+        </div>
       )}
 
-      {/* Dual Writing & Refined Workspace */}
-      <div className="grid items-start gap-5 lg:grid-cols-2">
-        {/* Input Draft Panel */}
-        <section className="glass-inset flex flex-col overflow-hidden">
-          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+      {/* Clean Dual Writing Canvas (Draft | Refined with Word-Level Diff) */}
+      <div className="grid items-stretch gap-4 lg:grid-cols-2">
+        {/* Draft Pane */}
+        <section className="glass-inset flex min-h-[380px] flex-col overflow-hidden lg:min-h-[520px]">
+          <div className="flex min-h-[54px] items-center justify-between gap-2 border-b border-border px-4 py-2">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold text-ink">متن پیش‌نویس</h2>
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-ink-soft tabular-nums">
+              <span className="text-sm font-bold text-ink">پیش‌نویس</span>
+              <span className="text-xs text-ink-soft tabular-nums">
                 {faNum(words)} واژه
               </span>
             </div>
-
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handlePaste}
-                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+                onClick={() => insertAtCursor('\u200c')}
+                className="v-chip min-h-[34px] px-2.5 text-xs text-brand"
+                title="درج نیم‌فاصله"
               >
-                <PasteGlyph size={14} />
+                نیم‌فاصله
+              </button>
+              <button
+                type="button"
+                onClick={handlePaste}
+                className="v-chip min-h-[34px] px-2.5 text-xs"
+              >
+                <PasteGlyph size={13} />
                 <span>چسباندن</span>
               </button>
               {input && (
                 <button
                   type="button"
                   onClick={handleClear}
-                  className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs text-brand"
+                  className="v-chip min-h-[34px] px-2.5 text-xs"
                 >
-                  پاک کردن
+                  پاک
                 </button>
               )}
             </div>
           </div>
 
-          {/* Live Dictation Status / Audio Meter Strip */}
+          {/* Compact Dictation Status */}
           {(dictation.listening || dictation.transcribing || dictation.error) && (
-            <div className="border-b border-border bg-surface px-4 py-3 space-y-2">
+            <div className="border-b border-border bg-surface px-4 py-2 text-xs">
               {dictation.listening && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="h-2.5 w-2.5 rounded-full bg-brand" aria-hidden="true" />
-                    <span className="text-xs font-bold text-ink">
-                      در حال گوش دادن ({dictationEngineShortLabel(settings.dictationEngine)})
-                    </span>
-                    <span className="text-xs text-ink-soft tabular-nums">
-                      {formatSeconds(dictation.elapsedSeconds)}
-                    </span>
-                  </div>
-                  {/* Live audio volume meter */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-brand">
+                    در حال گوش دادن… {formatSeconds(dictation.elapsedSeconds)}
+                  </span>
                   <div className="flex items-center gap-1" aria-hidden="true">
                     {[18, 35, 55, 75, 92].map((threshold, idx) => (
                       <span
                         key={idx}
-                        className="w-1.5 rounded-full transition-opacity"
+                        className="w-1 rounded-full"
                         style={{
-                          height: `${10 + idx * 3}px`,
+                          height: `${8 + idx * 3}px`,
                           backgroundColor:
                             dictation.audioLevel >= threshold
                               ? 'var(--color-brand)'
@@ -499,22 +500,15 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                   </div>
                 </div>
               )}
-
               {dictation.transcribing && (
-                <p className="text-xs font-semibold text-brand">
-                  {dictation.statusNote ?? 'در حال تبدیل دقیق گفتار فارسی به متن…'}
-                </p>
+                <span className="font-semibold text-brand">
+                  {dictation.statusNote ?? 'در حال تبدیل گفتار به متن…'}
+                </span>
               )}
-
               {dictation.error && (
-                <div className="flex items-start justify-between gap-2 text-xs text-brand">
-                  <p className="leading-relaxed">{dictation.error}</p>
-                  <button
-                    type="button"
-                    onClick={dictation.clearError}
-                    className="shrink-0 p-1 text-ink-soft hover:text-ink cursor-pointer"
-                    aria-label="بستن پیام خطا"
-                  >
+                <div className="flex items-center justify-between gap-2" style={{ color: 'var(--color-danger)' }}>
+                  <span>{dictation.error}</span>
+                  <button type="button" onClick={dictation.clearError} aria-label="بستن">
                     <CloseGlyph size={13} />
                   </button>
                 </div>
@@ -522,325 +516,213 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             </div>
           )}
 
-          {/* Main Persian Textarea */}
-          <div className="flex min-h-[280px] flex-col justify-between p-4 sm:p-5">
-            <textarea
-              id="virastar-input"
-              ref={inputRef}
-              dir="rtl"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="اینجا بنویسید یا دکمهٔ گفتار را بزنید و راحت به فارسی صحبت کنید…"
-              className="min-h-[200px] w-full flex-1 resize-none rounded-xl bg-transparent text-base leading-relaxed text-ink placeholder:text-ink-soft/55 sm:text-lg"
-            />
+          <textarea
+            id="virastar-input"
+            ref={inputRef}
+            dir="rtl"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="متن فارسی خود را اینجا بنویسید یا بچسبانید…"
+            className="min-h-[280px] flex-1 resize-none bg-transparent p-5 text-[17px] leading-[1.9] text-ink placeholder:text-ink-soft/55"
+          />
 
-            {!input && (
-              <div className="mt-4 border-t border-border pt-3.5">
-                <p className="mb-2 text-xs font-semibold text-ink-soft">
-                  نمونه‌های آماده برای امتحان سریع
-                </p>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {PROMPT_SUGGESTIONS.map((item, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => {
-                        setInput(item.text)
-                        selectMode(item.modeId)
-                        playTactileSound(activeTheme, 'special')
-                      }}
-                      className="min-h-[54px] rounded-2xl border border-border bg-surface px-3 py-2 text-start transition-colors hover:border-brand/40 cursor-pointer"
-                    >
-                      <span className="block text-xs font-bold text-ink">{item.title}</span>
-                      <span className="block truncate text-[11px] text-ink-soft">{item.text}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Punctuation, Dictation & Keyboard Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/70 px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => insertAtCursor('\u200c')}
-                className="v-chip min-h-[38px] px-3 text-xs font-bold text-brand"
-                title="درج نیم‌فاصله استاندارد"
-              >
-                نیم‌فاصله
-              </button>
-              {['«»', '،', '؛', '؟', '.'].map((sym) => (
-                <button
-                  key={sym}
-                  type="button"
-                  onClick={() => insertAtCursor(sym)}
-                  className="v-chip min-h-[38px] min-w-[38px] px-2.5 text-xs font-bold"
-                >
-                  {sym}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
+            <div className="flex items-center gap-2">
               {dictation.supported && (
                 <button
                   type="button"
                   onClick={toggleDictation}
                   disabled={dictation.transcribing}
-                  className={`v-chip min-h-[40px] px-3.5 text-xs ${
-                    dictation.listening ? 'v-chip-active' : ''
-                  }`}
+                  className={`v-chip min-h-[36px] px-3 text-xs ${dictation.listening ? 'v-chip-active' : ''}`}
                 >
-                  <MicGlyph size={15} />
-                  <span>
-                    {dictation.transcribing
-                      ? 'در حال نوشتن…'
-                      : dictation.listening
-                      ? 'توقف گفتار'
-                      : 'گفتار به متن'}
-                  </span>
+                  <MicGlyph size={14} />
+                  <span>{dictation.listening ? 'توقف ضبط' : 'گفتار'}</span>
                 </button>
               )}
-
-              <Link
-                href="/settings#dictation"
-                className="v-chip min-h-[40px] px-2.5 text-xs"
-                title="تنظیمات گفتار به متن و مدل فارسی"
-                aria-label="تنظیمات گفتار به متن"
-              >
-                <SlidersGlyph size={14} />
-              </Link>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowKeyboard(!showKeyboard)
-                  playTactileSound(activeTheme, 'special')
-                }}
-                className={`v-chip min-h-[40px] px-3 text-xs ${showKeyboard ? 'v-chip-active' : ''}`}
-              >
-                <KeyboardGlyph size={15} />
-                <span>{showKeyboard ? 'بستن' : 'کیبورد'}</span>
-              </button>
+              {!input && (
+                <button
+                  type="button"
+                  onClick={() => setInput(SAMPLE_DRAFT)}
+                  className="text-xs font-semibold text-brand hover:underline cursor-pointer"
+                >
+                  امتحان با متن نمونه
+                </button>
+              )}
             </div>
+            <span className="text-[11px] text-ink-soft">
+              {mode.tagline} · ⌘↵
+            </span>
           </div>
-
-          {/* Quick Auto-Polish Toggle Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-[11px] text-ink-soft">
-            <span>موتور گفتار: {dictationEngineShortLabel(settings.dictationEngine)}</span>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(settings.dictationAutoPolish)}
-                onChange={(e) =>
-                  saveSettings({ ...settings, dictationAutoPolish: e.target.checked })
-                }
-                className="h-4 w-4 accent-brand"
-              />
-              <span className="font-medium text-ink">ویرایش خودکار پس از پایان گفتار</span>
-            </label>
-          </div>
-
-          {showKeyboard && (
-            <div className="border-t border-border p-3">
-              <PersianKeyboard
-                activeModeId={modeId}
-                onSelectMode={selectMode}
-                onQuickEdit={() => void handleEdit()}
-                onToggleDictation={dictation.supported ? toggleDictation : undefined}
-                dictationListening={dictation.listening}
-                busy={busy}
-                onInsert={insertAtCursor}
-                onBackspace={backspaceAtCursor}
-                onHalfSpace={() => insertAtCursor('\u200c')}
-                onNewLine={() => insertAtCursor('\n')}
-                onClose={() => setShowKeyboard(false)}
-              />
-            </div>
-          )}
         </section>
 
-        {/* Output Panel */}
-        <section className="flex flex-col gap-3.5">
-          <button
-            type="button"
-            onClick={() => void handleEdit()}
-            disabled={busy || !input.trim()}
-            className="v-btn-primary min-h-[52px] w-full text-base"
-          >
-            <EditGlyph size={18} />
-            <span>
-              {busy ? 'در حال پیرایش متن…' : `ویرایش و پیرایش (${mode.label})`}
-            </span>
-          </button>
-
-          <div ref={resultRef} className="glass-inset flex min-h-[340px] flex-col justify-between overflow-hidden">
-            {result ? (
-              <div className="flex h-full flex-col">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-bold text-ink">نسخهٔ پیراسته</h2>
-                    <span className="rounded-full bg-highlight px-2.5 py-0.5 text-xs font-bold text-brand">
-                      {mode.label}
-                    </span>
-                    <span className="text-xs text-ink-soft tabular-nums">
-                      {faNum(result.changed)} تغییر
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDiff(!showDiff)
-                      playTactileSound(activeTheme, 'tap')
-                    }}
-                    className={`v-chip min-h-[36px] px-3 text-xs ${showDiff ? 'v-chip-active' : ''}`}
-                  >
-                    {showDiff ? 'متن یکدست' : 'نمایش تغییرات'}
-                  </button>
-                </div>
-
-                <div className="min-h-[200px] flex-1 p-5">
-                  {showDiff ? (
-                    <DiffText original={input} modified={result.output} />
-                  ) : (
-                    <p
-                      dir="rtl"
-                      className="select-text whitespace-pre-wrap text-base font-medium leading-loose text-ink sm:text-lg"
-                    >
-                      {result.output}
-                    </p>
-                  )}
-
-                  {result.notes.length > 0 && (
-                    <div className="mt-4 border-t border-border pt-3">
-                      <ul className="space-y-1">
-                        {result.notes.map((n, i) => (
-                          <li key={i} className="flex items-start gap-2 text-xs text-ink-soft">
-                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
-                            <span>{n}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 border-t border-border bg-surface/70 p-3">
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    className="v-btn-primary min-h-[42px] flex-1 text-xs"
-                  >
-                    {copied ? <CheckGlyph size={15} /> : <CopyGlyph size={15} />}
-                    <span>{copied ? 'کپی شد' : 'کپی متن'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSave}
-                    className="v-btn-ghost min-h-[42px] flex-1 text-xs"
-                  >
-                    {saved ? <CheckGlyph size={15} className="text-success" /> : <SaveGlyph size={15} />}
-                    <span>{saved ? 'ذخیره شد' : 'ذخیره'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleShare}
-                    className="v-btn-ghost min-h-[42px] px-3.5 text-xs"
-                    aria-label="اشتراک‌گذاری"
-                  >
-                    <ShareGlyph size={15} />
-                    <span className="hidden sm:inline">ارسال</span>
-                  </button>
-                </div>
-
-                {/* Quick Re-Style Row */}
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-3.5 py-2.5 text-xs">
-                  <span className="text-ink-soft">تغییر سریع لحن:</span>
-                  {[
-                    { id: 'rasmi', label: 'رسمی' },
-                    { id: 'edari', label: 'اداری' },
-                    { id: 'hoghooghi', label: 'حقوقی' },
-                    { id: 'khodmani', label: 'خودمانی' },
-                    { id: 'divani', label: 'دیوانی' },
-                  ]
-                    .filter((s) => s.id !== modeId)
-                    .map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => {
-                          selectMode(s.id)
-                          playTactileSound(activeTheme, 'special')
-                          void handleEdit(s.id)
-                        }}
-                        className="v-chip min-h-[34px] px-3 text-xs"
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                </div>
-              </div>
-            ) : busy && liveOutput ? (
-              <div className="flex h-full min-h-[300px] flex-col justify-center p-6">
-                <p className="mb-3 text-xs font-bold text-brand">در حال نگارش نسخهٔ پیراسته…</p>
-                <p dir="rtl" className="whitespace-pre-wrap text-base leading-loose text-ink">
-                  {liveOutput}
-                </p>
-              </div>
-            ) : (
-              <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 text-center">
-                <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-highlight text-brand">
-                  <Star size={22} />
+        {/* Refined Output Pane */}
+        <section className="glass-inset flex min-h-[380px] flex-col overflow-hidden lg:min-h-[520px]">
+          <div className="flex min-h-[54px] flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-ink">
+                خروجی ({mode.label})
+              </span>
+              {result && changeCount > 0 && (
+                <span className="rounded-full bg-highlight px-2 py-0.5 text-[11px] font-bold text-brand tabular-nums">
+                  {faNum(changeCount)} تغییر
                 </span>
-                <h3 className="text-base font-bold text-ink">نسخهٔ پیراسته اینجا نمایش داده می‌شود</h3>
-                <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-soft sm:text-sm">
-                  متن خود را بنویسید یا با دکمهٔ گفتار بخوانید، سپس «ویرایش و پیرایش» را بزنید.
+              )}
+            </div>
+
+            {result && (
+              <div className="flex items-center gap-1 rounded-full border border-border bg-surface p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setOutputView('diff')}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                    outputView === 'diff'
+                      ? 'bg-brand text-on-brand'
+                      : 'text-ink-soft hover:text-ink'
+                  }`}
+                >
+                  تغییرات
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOutputView('clean')}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                    outputView === 'clean'
+                      ? 'bg-brand text-on-brand'
+                      : 'text-ink-soft hover:text-ink'
+                  }`}
+                >
+                  متن نهایی
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-5">
+            {busy && !liveOutput && (
+              <p className="text-sm text-ink-soft">در حال بررسی و بازنویسی…</p>
+            )}
+
+            {!busy && !result && !liveOutput && (
+              <div className="flex h-full min-h-[240px] flex-col items-center justify-center gap-2 text-center">
+                <p className="text-sm font-semibold text-ink-soft">
+                  نتیجهٔ ویرایش اینجا نمایش داده می‌شود
+                </p>
+                <p className="max-w-xs text-xs leading-relaxed text-ink-soft/80">
+                  در حالت «تغییرات»، می‌توانید روی هر اصلاح بزنید تا آن را بپذیرید یا رد کنید.
                 </p>
               </div>
+            )}
+
+            {busy && liveOutput && (
+              <p dir="rtl" className="whitespace-pre-wrap text-[17px] leading-[1.9] text-ink">
+                {liveOutput}
+              </p>
+            )}
+
+            {!busy && result && outputView === 'clean' && (
+              <p dir="rtl" className="whitespace-pre-wrap text-[17px] leading-[1.9] text-ink">
+                {finalOutput}
+              </p>
+            )}
+
+            {!busy && result && outputView === 'diff' && (
+              <div className="space-y-3">
+                <div dir="rtl" className="whitespace-pre-wrap text-[17px] leading-[1.95] text-ink">
+                  {hunks.map((h) => {
+                    if (h.kind === 'equal') {
+                      return <span key={h.id}>{h.before}</span>
+                    }
+                    const rejected = rejectedIds.has(h.id)
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => toggleHunk(h.id)}
+                        className={`v-diff-hunk ${rejected ? 'v-diff-hunk-rejected' : ''}`}
+                        title={
+                          rejected
+                            ? 'رد شده — برای پذیرش دوباره کلیک کنید'
+                            : 'پذیرفته شده — برای بازگرداندن به متن اصلی کلیک کنید'
+                        }
+                      >
+                        {rejected ? (
+                          <span className="underline decoration-dotted">{h.before || '∅'}</span>
+                        ) : (
+                          <>
+                            {h.before && <span className="v-diff-del">{h.before}</span>}
+                            {h.before && h.after ? ' ' : ''}
+                            {h.after && <span className="v-diff-ins">{h.after}</span>}
+                          </>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+                {changeCount > 0 && (
+                  <p className="text-[11px] text-ink-soft">
+                    برای رد یا پذیرش هر تغییر، روی همان بخش کلیک کنید.
+                    {rejectedIds.size > 0 && (
+                      <>
+                        {' '}
+                        <button
+                          type="button"
+                          onClick={() => setRejectedIds(new Set())}
+                          className="font-bold text-brand hover:underline cursor-pointer"
+                        >
+                          پذیرش همه
+                        </button>
+                      </>
+                    )}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                disabled={!finalOutput}
+                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+              >
+                {copied ? <CheckGlyph size={13} /> : <CopyGlyph size={13} />}
+                <span>{copied ? 'کپی شد' : 'کپی'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyToDraft}
+                disabled={!result}
+                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+              >
+                انتقال به پیش‌نویس
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={!result}
+                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+              >
+                {saved ? <CheckGlyph size={13} /> : <SaveGlyph size={13} />}
+                <span>{saved ? 'ذخیره شد' : 'ذخیره'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleShare}
+                disabled={!finalOutput}
+                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+                aria-label="اشتراک‌گذاری"
+              >
+                <ShareGlyph size={13} />
+              </button>
+            </div>
+            {engineLabel && (
+              <span className="text-[11px] font-medium text-ink-soft">{engineLabel}</span>
             )}
           </div>
         </section>
       </div>
     </div>
   )
-}
-
-function DiffText({ original, modified }: { original: string; modified: string }) {
-  const origTokens = new Set(
-    original
-      .split(/\s+/)
-      .map((s) => s.trim().replace(/[.,!؟،؛]/g, ''))
-      .filter(Boolean),
-  )
-  const tokens = modified.split(/(\s+)/)
-  return (
-    <p dir="rtl" className="whitespace-pre-wrap text-base leading-loose text-ink sm:text-lg">
-      {tokens.map((token, idx) => {
-        if (!token.trim()) return <span key={idx}>{token}</span>
-        const cleanToken = token.trim().replace(/[.,!؟،؛]/g, '')
-        const isChanged = !origTokens.has(cleanToken)
-        return isChanged ? (
-          <mark key={idx} className="v-diff-add not-italic">
-            {token}
-          </mark>
-        ) : (
-          <span key={idx}>{token}</span>
-        )
-      })}
-    </p>
-  )
-}
-
-async function copyText(t: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(t)
-    return true
-  } catch {
-    return false
-  }
 }
