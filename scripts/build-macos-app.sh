@@ -24,6 +24,10 @@ if [ -d "$BUNDLE_RES" ]; then
   cp -R "$BUNDLE_RES" "$OUT_APP/Contents/Resources/"
 fi
 
+if [ -f "$PKG/AppIcon.icns" ]; then
+  cp "$PKG/AppIcon.icns" "$OUT_APP/Contents/Resources/AppIcon.icns"
+fi
+
 cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -35,6 +39,8 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <string>ویراستار</string>
   <key>CFBundleExecutable</key>
   <string>VirastarMac</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.aghamorad.virastar.mac</string>
   <key>CFBundleInfoDictionaryVersion</key>

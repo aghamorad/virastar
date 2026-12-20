@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 extension Notification.Name {
@@ -28,10 +29,39 @@ struct VirastarMacApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var hotKeyRef: EventHotKeyRef?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
+        registerGlobalHotKey()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let ref = hotKeyRef {
+            UnregisterEventHotKey(ref)
+        }
+    }
+
+    /// Global hotkey: Control + Option + V (⌃⌥V) activates Virastar with clipboard text.
+    private func registerGlobalHotKey() {
+        let hotKeyID = EventHotKeyID(signature: OSType(0x56495241), id: 1) // "VIRA"
+        let modifiers = UInt32(controlKey | optionKey)
+        let keyCode = UInt32(kVK_ANSI_V)
+
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                if let clip = NSPasteboard.general.string(forType: .string), !clip.isEmpty {
+                    NotificationCenter.default.post(name: .virastarServiceText, object: clip)
+                }
+            }
+            return noErr
+        }, 1, &eventType, nil, nil)
+
+        RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
     }
 
     /// macOS System Service handler: "ویرایش با ویراستار"
@@ -109,6 +139,10 @@ struct MenuBarQuickView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            Text("میانبر سراسری: ⌃⌥V")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
         .padding(14)
         .frame(width: 300)
