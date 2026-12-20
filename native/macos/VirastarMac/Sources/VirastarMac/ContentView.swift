@@ -24,6 +24,7 @@ struct ContentView: View {
     @EnvironmentObject private var updater: SelfUpdater
     @AppStorage("virastar.offlineOnly") private var offlineOnly = false
     @AppStorage("virastar.sidebarHidden") private var sidebarHidden = false
+    @AppStorage("virastar.onboardingDone") private var onboardingDone = false
 
     @State private var modes: [WritingMode] = WritingMode.loadBundled()
     @State private var localModels: [LocalPersianModel] = LocalPersianModel.loadBundled()
@@ -75,6 +76,9 @@ struct ContentView: View {
         .padding(14)
         .frame(minWidth: 840, minHeight: 560)
         .environment(\.layoutDirection, .rightToLeft)
+        .sheet(isPresented: Binding(get: { !onboardingDone }, set: { if !$0 { onboardingDone = true } })) {
+            onboardingSheet
+        }
         .onReceive(NotificationCenter.default.publisher(for: .virastarServiceText)) { note in
             if let incoming = note.object as? String, !incoming.isEmpty {
                 draftText = incoming
@@ -798,6 +802,11 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    Button("راهنمای شروع") {
+                        onboardingDone = false
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
 
                 // AI Provider, Model & API Key Configuration
@@ -1032,6 +1041,86 @@ struct ContentView: View {
             }
             .padding(24)
         }
+    }
+
+    private var onboardingSheet: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(NeyshaburPalette.accentInk(colorScheme))
+                    .frame(width: 44, height: 44)
+                    .background(NeyshaburPalette.accent(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("به ویراستار خوش آمدید")
+                        .font(.custom("Avenir Next", size: 22).weight(.bold))
+                    Text("ویرایش، بازنویسی و کلیپ‌بورد هوشمند فارسی")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(spacing: 10) {
+                onboardingRow(icon: "cloud", title: "آمادهٔ کار با یک کلیک", detail: "سرویس ابری هوشمند به‌صورت پیش‌فرض فعال است؛ نیازی به حساب یا کلید نیست.")
+                onboardingRow(icon: "cpu", title: "انتخاب مدل و کلید شخصی", detail: "هر زمان خواستید در تنظیمات به Gemini، Groq، کلودفلر شخصی یا مدل محلی (IbnSina 3B) وصل شوید.")
+                onboardingRow(icon: "doc.on.clipboard", title: "میانبر ⌃⌥V و کلیپ‌بورد ذخیره‌شده", detail: "با ⌃⌥V از هر برنامهٔ مک برگردید و متن‌های پرکاربرد را در کلیپ‌بورد نگه دارید.")
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    prefs.data.backend = .workersAI
+                    offlineOnly = false
+                    onboardingDone = true
+                } label: {
+                    Text("شروع فوری")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .padding(.horizontal, 22)
+                        .frame(height: 36)
+                        .foregroundStyle(NeyshaburPalette.accentInk(colorScheme))
+                        .background(NeyshaburPalette.accent(colorScheme), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button("تنظیم مدل یا کلید API") {
+                    onboardingDone = true
+                    activeTab = .settings
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+
+                Button("حالت آفلاین") {
+                    prefs.data.backend = .offlineRules
+                    offlineOnly = true
+                    onboardingDone = true
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(24)
+        .frame(width: 480)
+        .environment(\.layoutDirection, .rightToLeft)
+    }
+
+    private func onboardingRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                .frame(width: 26, height: 26)
+                .background(NeyshaburPalette.highlight(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.bold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func keyField(label: String, text: Binding<String>, secure: Bool, placeholder: String) -> some View {
