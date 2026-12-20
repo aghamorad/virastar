@@ -1,13 +1,19 @@
 import AppKit
 import SwiftUI
 
+extension Notification.Name {
+    static let virastarServiceText = Notification.Name("virastarServiceText")
+}
+
 @main
 struct VirastarMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var history = HistoryStore()
 
     var body: some Scene {
         WindowGroup("ویراستار") {
             ContentView()
+                .environmentObject(history)
                 .background(TransparentWindowAccessor())
         }
         .windowStyle(.hiddenTitleBar)
@@ -15,6 +21,7 @@ struct VirastarMacApp: App {
 
         MenuBarExtra("ویراستار", systemImage: "sparkles") {
             MenuBarQuickView()
+                .environmentObject(history)
         }
         .menuBarExtraStyle(.window)
     }
@@ -23,6 +30,17 @@ struct VirastarMacApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+    }
+
+    /// macOS System Service handler: "ویرایش با ویراستار"
+    @objc func editWithVirastar(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        guard let str = pboard.string(forType: .string), !str.isEmpty else { return }
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: .virastarServiceText, object: str)
+        }
     }
 }
 
@@ -45,6 +63,7 @@ struct TransparentWindowAccessor: NSViewRepresentable {
 }
 
 struct MenuBarQuickView: View {
+    @EnvironmentObject private var history: HistoryStore
     @State private var text = ""
     @State private var result = ""
     @State private var busy = false
@@ -68,11 +87,12 @@ struct MenuBarQuickView: View {
                 .frame(height: 84)
 
             HStack {
-                Button(busy ? "در حال ویرایش…" : "اصلاح سریع") {
+                Button(busy ? "در حال ویرایش…" : "اصلاح و کپی") {
                     Task {
                         busy = true
                         let r = await VirastarClient.rewrite(text: text, mode: defaultMode, offlineOnly: false)
                         result = r.text
+                        history.save(mode: defaultMode, input: text, output: r.text, isOnline: r.isOnline)
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(result, forType: .string)
                         busy = false
@@ -93,5 +113,10 @@ struct MenuBarQuickView: View {
         .padding(14)
         .frame(width: 300)
         .environment(\.layoutDirection, .rightToLeft)
+        .onAppear {
+            if text.isEmpty, let clip = NSPasteboard.general.string(forType: .string), clip.count < 800 {
+                text = clip
+            }
+        }
     }
 }

@@ -3,12 +3,14 @@ import SwiftUI
 
 enum NavTab: String, CaseIterable, Identifiable {
     case editor = "میز ویرایش"
+    case history = "نوشته‌ها"
     case settings = "تنظیمات"
 
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .editor: return "square.and.pencil"
+        case .history: return "clock.arrow.circlepath"
         case .settings: return "gearshape"
         }
     }
@@ -16,19 +18,23 @@ enum NavTab: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var history: HistoryStore
     @AppStorage("virastar.offlineOnly") private var offlineOnly = false
     @AppStorage("virastar.sidebarHidden") private var sidebarHidden = false
 
-    @State private var modes: [WritingMode] = WritingMode.quickIDs.isEmpty ? [] : WritingMode.loadBundled()
+    @State private var modes: [WritingMode] = WritingMode.loadBundled()
     @State private var activeTab: NavTab = .editor
     @State private var selectedModeID: String = "tashih"
     @State private var showAllModes = false
     @State private var draftText = ""
+    @State private var sourceSnapshot = ""
     @State private var outputText = ""
+    @State private var outputView: String = "diff"
     @State private var lastWasOnline = false
     @State private var hasResult = false
     @State private var isWorking = false
     @State private var copied = false
+    @State private var saved = false
 
     private var activeMode: WritingMode {
         modes.first(where: { $0.id == selectedModeID }) ?? modes[0]
@@ -37,6 +43,11 @@ struct ContentView: View {
     private var quickModes: [WritingMode] {
         let picked = WritingMode.quickIDs.compactMap { id in modes.first(where: { $0.id == id }) }
         return picked.isEmpty ? Array(modes.prefix(6)) : picked
+    }
+
+    private var hunks: [DiffHunk] {
+        guard hasResult else { return [] }
+        return DiffEngine.buildHunks(before: sourceSnapshot, after: outputText)
     }
 
     var body: some View {
@@ -50,11 +61,13 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(14)
-        .frame(minWidth: 820, minHeight: 540)
+        .frame(minWidth: 840, minHeight: 560)
         .environment(\.layoutDirection, .rightToLeft)
-        .onAppear {
-            if modes.isEmpty {
-                modes = WritingMode.loadBundled()
+        .onReceive(NotificationCenter.default.publisher(for: .virastarServiceText)) { note in
+            if let incoming = note.object as? String, !incoming.isEmpty {
+                draftText = incoming
+                activeTab = .editor
+                Task { await runRewrite() }
             }
         }
     }
@@ -106,6 +119,11 @@ struct ContentView: View {
                             Text(tab.rawValue)
                                 .font(.system(size: 13.5, weight: isActive ? .bold : .medium))
                             Spacer()
+                            if tab == .history && !history.items.isEmpty {
+                                Text("\(history.items.count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .opacity(0.75)
+                            }
                         }
                         .padding(.horizontal, 14)
                         .frame(height: 38)
@@ -145,9 +163,12 @@ struct ContentView: View {
     // MARK: - Floating Workspace Glass Sheet (26pt continuous radius)
     private var workspaceSheet: some View {
         VStack(spacing: 0) {
-            if activeTab == .editor {
+            switch activeTab {
+            case .editor:
                 editorContent
-            } else {
+            case .history:
+                historyContent
+            case .settings:
                 settingsContent
             }
         }
@@ -161,7 +182,6 @@ struct ContentView: View {
 
     private var editorContent: some View {
         VStack(spacing: 14) {
-            // Single-row tone pills + One primary action
             HStack(spacing: 8) {
                 if sidebarHidden {
                     Button {
@@ -237,10 +257,8 @@ struct ContentView: View {
                 .disabled(isWorking || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            Divider()
-                .overlay(NeyshaburPalette.hairline(colorScheme))
+            Divider().overlay(NeyshaburPalette.hairline(colorScheme))
 
-            // Dual Writing Panes
             HStack(spacing: 14) {
                 draftPane
                 outputPane
@@ -295,17 +313,28 @@ struct ContentView: View {
 
     private var outputPane: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("خروجی (\(activeMode.label))")
                     .font(.system(size: 13, weight: .bold))
+                if hasResult {
+                    let changes = DiffEngine.countChanges(hunks)
+                    if changes > 0 {
+                        Text("\(changes) تغییر")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(NeyshaburPalette.highlight(colorScheme), in: Capsule())
+                    }
+                }
                 Spacer()
                 if hasResult {
-                    Text(lastWasOnline ? "ابری" : "آفلاین")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(NeyshaburPalette.accent(colorScheme))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(NeyshaburPalette.highlight(colorScheme), in: Capsule())
+                    Picker("", selection: $outputView) {
+                        Text("تغییرات").tag("diff")
+                        Text("متن نهایی").tag("clean")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 140)
                 }
             }
             .padding(.horizontal, 14)
@@ -314,14 +343,22 @@ struct ContentView: View {
             Divider().overlay(NeyshaburPalette.hairline(colorScheme))
 
             ScrollView {
-                if outputText.isEmpty {
+                if !hasResult {
                     Text("نتیجهٔ ویرایش اینجا نمایش داده می‌شود.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 200)
+                        .frame(maxWidth: .infinity, minHeight: 240)
+                } else if outputView == "diff" {
+                    Text(buildAttributedDiff())
+                        .font(.system(size: 15))
+                        .lineSpacing(6)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
                 } else {
                     Text(outputText)
                         .font(.system(size: 15))
+                        .lineSpacing(6)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -330,7 +367,7 @@ struct ContentView: View {
 
             Divider().overlay(NeyshaburPalette.hairline(colorScheme))
 
-            HStack {
+            HStack(spacing: 12) {
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(outputText, forType: .string)
@@ -344,11 +381,23 @@ struct ContentView: View {
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .disabled(outputText.isEmpty)
+                .disabled(!hasResult)
 
-                Spacer()
+                Button {
+                    history.save(mode: activeMode, input: sourceSnapshot, output: outputText, isOnline: lastWasOnline)
+                    saved = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        saved = false
+                    }
+                } label: {
+                    Label(saved ? "ذخیره شد" : "ذخیره", systemImage: saved ? "checkmark" : "bookmark")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasResult)
 
-                Button("انتقال به پیش‌نویس") {
+                Button("جایگزینی") {
                     draftText = outputText
                     outputText = ""
                     hasResult = false
@@ -356,7 +405,15 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
-                .disabled(outputText.isEmpty)
+                .disabled(!hasResult)
+
+                Spacer()
+
+                if hasResult {
+                    Text(lastWasOnline ? "ابری" : "آفلاین")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 40)
@@ -366,6 +423,104 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(NeyshaburPalette.hairline(colorScheme), lineWidth: 1)
         )
+    }
+
+    private func buildAttributedDiff() -> AttributedString {
+        var result = AttributedString()
+        for hunk in hunks {
+            if !hunk.isChange {
+                result.append(AttributedString(hunk.before))
+            } else {
+                if !hunk.before.isEmpty {
+                    var del = AttributedString(hunk.before)
+                    del.strikethroughStyle = .single
+                    del.foregroundColor = Color(red: 0.72, green: 0.20, blue: 0.26)
+                    del.backgroundColor = Color(red: 0.72, green: 0.20, blue: 0.26).opacity(0.11)
+                    result.append(del)
+                }
+                if !hunk.before.isEmpty && !hunk.after.isEmpty {
+                    result.append(AttributedString(" "))
+                }
+                if !hunk.after.isEmpty {
+                    var ins = AttributedString(hunk.after)
+                    ins.inlinePresentationIntent = .stronglyEmphasized
+                    ins.backgroundColor = NeyshaburPalette.highlight(colorScheme)
+                    result.append(ins)
+                }
+            }
+        }
+        return result
+    }
+
+    private var historyContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("نوشته‌های ذخیره‌شده")
+                    .font(.custom("Avenir Next", size: 22).weight(.bold))
+                Spacer()
+                if !history.items.isEmpty {
+                    Button("پاک کردن همه") {
+                        history.clearAll()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(red: 0.72, green: 0.20, blue: 0.26))
+                }
+            }
+
+            if history.items.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "bookmark")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary)
+                    Text("هنوز نوشته‌ای ذخیره نشده است.")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(history.items) { entry in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(entry.modeLabel)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(NeyshaburPalette.highlight(colorScheme), in: Capsule())
+                                    Spacer()
+                                    Button("باز کردن") {
+                                        draftText = entry.input
+                                        selectedModeID = entry.modeID
+                                        activeTab = .editor
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(NeyshaburPalette.accent(colorScheme))
+
+                                    Button {
+                                        history.remove(id: entry.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Text(entry.output)
+                                    .font(.callout)
+                                    .lineLimit(3)
+                            }
+                            .padding(14)
+                            .background(NeyshaburPalette.insetFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var allModesPopover: some View {
@@ -415,6 +570,16 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            Divider().overlay(NeyshaburPalette.hairline(colorScheme))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("ویرایش از داخل برنامه‌های دیگر")
+                    .font(.subheadline.weight(.bold))
+                Text("در Mail، Notes، Safari یا Word متن را انتخاب کنید و از منوی Services گزینهٔ «ویرایش با ویراستار» را بزنید.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Spacer()
 
             HStack {
@@ -435,11 +600,13 @@ struct ContentView: View {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         isWorking = true
+        sourceSnapshot = trimmed
         defer { isWorking = false }
         let res = await VirastarClient.rewrite(text: trimmed, mode: activeMode, offlineOnly: offlineOnly)
         outputText = res.text
         lastWasOnline = res.isOnline
         hasResult = true
+        outputView = "diff"
     }
 
     private func glassBackground(radius: CGFloat) -> some View {

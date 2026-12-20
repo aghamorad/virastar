@@ -8,7 +8,13 @@
   3. `domain/persian.ts` — fixed Arabic-Indic digit offset bug (`0x0630` → `0x0660`, previously turning `١٢٣` into Syriac `ܡܢܣ`!).
   4. `tests/core.test.ts` — `npm test` (6/6 pass).
   5. Web Studio overhaul: `/` opens straight into `EditorScreen` (no landing page, no fake HTML keyboard `PersianKeyboard.tsx` — moved to `~/.Trash`), 6 quick tone pills + 13-style popover, live clickable word-level diff, collapsed `SettingsScreen` (down from 1,308 lines), hideable sidebar, 2 cohesive themes (`light`/`dark`), `0 BAN / 0 WARN` anti-slop scan, visually verified on Desktop Light, Desktop Dark, and Mobile `390×844`.
-  6. `native/macos/VirastarMac` — native Swift 6 / SwiftUI macOS app (`swift build` succeeded cleanly in 5.85s) with transparent outer `NSWindow`, two hovering glass sheets, menu-bar quick rewriter (`MenuBarExtra`), bundled `modes.json`, and offline `PersianNormalizer.swift`.
+  6. `native/macos/VirastarMac` — native Swift 6 / SwiftUI macOS app (`swift test` **4/4 pass**, `swift build -c release` 5.50s, packaged & ad-hoc codesigned at **`dist/Virastar.app`** via `scripts/build-macos-app.sh`) with transparent outer `NSWindow`, two hovering glass sheets, menu-bar quick rewriter (`MenuBarExtra` with clipboard auto-detect), `DiffEngine.swift`, `HistoryStore.swift`, macOS System Services (`ویرایش با ویراستار`), bundled `modes.json`, and offline `PersianNormalizer.swift`.
+  7. **Web v3 polish:** Neyshabur Turquoise SVG icons (`app/icon.svg`, `public/icon.svg`, `public/icon-maskable.svg`), updated `app/manifest.ts`, crimson confirm-delete in `HistoryScreen.tsx`, explicit `text-start` RTL diff alignment, and one-click **3-Tone Side-by-Side Compare** (`مقایسهٔ ۳ لحن`) verified end-to-end in Playwright.
+- **Verified Persian-first open-weight model candidates (2026-12-20):**
+  - `ibnsina-llm/ibnsina-1.5b` (Apache 2.0, **pre-converted `Q4_K_M.gguf` ~0.9 GB** in repo, runs directly via `ollama run hf.co/ibnsina-llm/ibnsina-1.5b` / LM Studio / `llama.cpp`).
+  - `ibnsina-llm/ibnsina-3b` (Apache 2.0, Qwen3-style 3B pretrained from scratch on ~99.6B Persian tokens — best local proofreading candidate to benchmark against Qwen).
+  - `ibnsina-llm/ibnsina-30b-chat` (Apache 2.0, Qwen3-30B-A3B MoE ~3.3B active continued-pretrained on 6B Persian tokens + SFT; fits comfortably quantized on M5 Pro 48 GB).
+  - `PartAI/Dorna2-Llama3.1-8B-Instruct` (real on HF with community GGUFs, but gated behind Meta's Llama 3.1 license — less friction-free than IbnSina Apache 2.0).
 - **Remaining optional next steps:**
   - Redeploy `worker/` on Cloudflare (`npx wrangler login && npx wrangler deploy`) so `/transcribe` Whisper and newer models are live.
   - Package `VirastarMac` as a signed `.app` bundle / global hotkey service (`⌘⇧V` selected-text rewrite in any Mac app).

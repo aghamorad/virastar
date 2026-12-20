@@ -15,6 +15,10 @@ let package = Package(
             resources: [
                 .copy("Resources/modes.json")
             ]
+        ),
+        .testTarget(
+            name: "VirastarMacTests",
+            dependencies: ["VirastarMac"]
         )
     ]
 )

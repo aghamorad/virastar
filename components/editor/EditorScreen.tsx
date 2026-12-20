@@ -24,6 +24,8 @@ import {
   ShareGlyph,
 } from '../Glyphs'
 
+const COMPARE_SET = ['rasmi', 'edari', 'khodmani', 'adabi'] as const
+
 const SAMPLE_DRAFT =
   'سلام استاد خسته نباشین من تمرین این هفته رو فرستادم میخواستم بپرسم کی جواب میدین ممنون.'
 
@@ -78,6 +80,8 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   const [copied, setCopied] = useState(false)
   const [saved, setSaved] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
+  const [comparing, setComparing] = useState(false)
+  const [compareResults, setCompareResults] = useState<Array<{ modeId: string; label: string; text: string }>>([])
 
   const activeTheme = useActiveTheme()
   const [settings] = useSettings()
@@ -243,7 +247,32 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     setLiveOutput('')
     setSourceSnapshot('')
     setRejectedIds(new Set())
+    setCompareResults([])
     setEditError(null)
+  }
+
+  async function handleCompareTones() {
+    const text = latestInputRef.current.trim()
+    if (!text || comparing || busy) return
+    playTactileSound(activeTheme, 'action')
+    setComparing(true)
+    setEditError(null)
+    const targets = COMPARE_SET.filter((id) => id !== modeId).slice(0, 3)
+    try {
+      const settled = await Promise.all(
+        targets.map(async (id) => {
+          const m = getMode(id)
+          const r = await runEdit(text, id, settings)
+          return { modeId: id, label: m.label, text: r.output }
+        }),
+      )
+      setCompareResults(settled)
+      playTactileSound(activeTheme, 'special')
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'مقایسهٔ لحن‌ها انجام نشد.')
+    } finally {
+      setComparing(false)
+    }
   }
 
   async function handlePaste() {
@@ -523,7 +552,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="متن فارسی خود را اینجا بنویسید یا بچسبانید…"
-            className="min-h-[280px] flex-1 resize-none bg-transparent p-5 text-[17px] leading-[1.9] text-ink placeholder:text-ink-soft/55"
+            className="min-h-[280px] flex-1 resize-none bg-transparent p-5 text-start text-[17px] leading-[1.9] text-ink placeholder:text-ink-soft/55"
           />
 
           <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
@@ -626,8 +655,8 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             )}
 
             {!busy && result && outputView === 'diff' && (
-              <div className="space-y-3">
-                <div dir="rtl" className="whitespace-pre-wrap text-[17px] leading-[1.95] text-ink">
+              <div className="space-y-3 text-start">
+                <div dir="rtl" className="whitespace-pre-wrap text-start text-[17px] leading-[1.95] text-ink">
                   {hunks.map((h) => {
                     if (h.kind === 'equal') {
                       return <span key={h.id}>{h.before}</span>
@@ -679,13 +708,13 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center justify-between gap-2 border-t border-border px-3.5 py-2.5">
+            <div className="flex items-center gap-1 overflow-x-auto">
               <button
                 type="button"
                 onClick={() => void handleCopy()}
                 disabled={!finalOutput}
-                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+                className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
               >
                 {copied ? <CheckGlyph size={13} /> : <CopyGlyph size={13} />}
                 <span>{copied ? 'کپی شد' : 'کپی'}</span>
@@ -694,15 +723,15 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                 type="button"
                 onClick={handleApplyToDraft}
                 disabled={!result}
-                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+                className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
               >
-                انتقال به پیش‌نویس
+                جایگزینی
               </button>
               <button
                 type="button"
                 onClick={handleSave}
                 disabled={!result}
-                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+                className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
               >
                 {saved ? <CheckGlyph size={13} /> : <SaveGlyph size={13} />}
                 <span>{saved ? 'ذخیره شد' : 'ذخیره'}</span>
@@ -711,18 +740,81 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                 type="button"
                 onClick={handleShare}
                 disabled={!finalOutput}
-                className="v-btn-ghost min-h-[36px] px-3 py-1 text-xs"
+                className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
                 aria-label="اشتراک‌گذاری"
               >
                 <ShareGlyph size={13} />
               </button>
+              <button
+                type="button"
+                onClick={() => void handleCompareTones()}
+                disabled={!input.trim() || comparing || busy}
+                className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
+                title="مقایسهٔ هم‌زمان همین متن در ۳ لحن دیگر"
+              >
+                <span>{comparing ? 'مقایسه…' : '۳ لحن'}</span>
+              </button>
             </div>
             {engineLabel && (
-              <span className="text-[11px] font-medium text-ink-soft">{engineLabel}</span>
+              <span className="hidden shrink-0 text-[11px] font-medium text-ink-soft sm:inline">{engineLabel}</span>
             )}
           </div>
         </section>
       </div>
+
+      {/* Side-by-Side 3-Tone Comparison Strip */}
+      {compareResults.length > 0 && (
+        <section className="space-y-3 border-t border-border pt-4" aria-label="مقایسهٔ لحن‌ها">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-ink">مقایسهٔ هم‌زمان در ۳ لحن دیگر</h2>
+            <button
+              type="button"
+              onClick={() => setCompareResults([])}
+              className="text-xs font-semibold text-ink-soft hover:text-ink cursor-pointer"
+            >
+              بستن
+            </button>
+          </div>
+          <div className="grid gap-3 md:grid-cols-3">
+            {compareResults.map((item) => (
+              <div key={item.modeId} className="glass-inset flex flex-col justify-between gap-3 p-4">
+                <div className="space-y-1.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-brand">
+                    <ModeGlyph modeId={item.modeId} size={13} />
+                    {item.label}
+                  </span>
+                  <p dir="rtl" className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
+                    {item.text}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between border-t border-border pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModeId(item.modeId)
+                      setSourceSnapshot(input.trim())
+                      setResult({ output: item.text, engine: result?.engine ?? 'offline', notes: [], changed: 1 })
+                      setRejectedIds(new Set())
+                      setOutputView('diff')
+                      playTactileSound(activeTheme, 'special')
+                    }}
+                    className="text-xs font-bold text-brand hover:underline cursor-pointer"
+                  >
+                    انتخاب این نسخه
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(item.text)}
+                    className="text-xs font-semibold text-ink-soft hover:text-ink cursor-pointer"
+                  >
+                    کپی
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }

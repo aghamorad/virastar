@@ -11,8 +11,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'ابزار زیبای نوشتن فارسی؛ بنویس، سبک را انتخاب کن و ویرایش بگیر.',
     start_url: `${base}/`,
     display: 'standalone',
-    background_color: '#efe7df',
-    theme_color: '#efe7df',
+    background_color: '#edf2f1',
+    theme_color: '#0b7a75',
     dir: 'rtl',
     lang: 'fa',
     icons: [

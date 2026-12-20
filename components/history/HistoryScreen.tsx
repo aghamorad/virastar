@@ -102,6 +102,7 @@ export function HistoryScreen() {
                   setConfirming(false)
                 }}
                 className="v-btn-primary min-h-[38px] px-4 text-xs"
+                style={{ backgroundColor: 'var(--color-danger)', color: '#fff' }}
               >
                 تأیید پاک‌کردن همه
               </button>
