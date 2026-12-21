@@ -205,9 +205,7 @@ struct ContentView: View {
                         .font(VirastarFont.medium(11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Text("Made by Morad")
-                        .font(VirastarFont.regular(10.5))
-                        .foregroundStyle(.tertiary)
+                    BenignMonsterSignature()
                 }
                 .padding(.horizontal, 4)
             }
@@ -1182,9 +1180,7 @@ struct ContentView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("Made by Morad")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    BenignMonsterSignature(height: 9, fontSize: 8.5, opacity: 0.42)
                 }
             }
             .padding(24)
@@ -1359,5 +1355,40 @@ struct ContentView: View {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(NeyshaburPalette.sheetFill(colorScheme))
             )
+    }
+}
+
+/// Barely-there Benign Monster maker's signature (auto-tinted template octopus + tiny muted label).
+struct BenignMonsterSignature: View {
+    var height: CGFloat = 9
+    var fontSize: CGFloat = 7.5
+    var opacity: Double = 0.30
+
+    private static let mark: NSImage? = {
+        guard let url = Bundle.module.url(forResource: "benign-monster-octopus", withExtension: "png"),
+              let raw = NSImage(contentsOf: url) else { return nil }
+        let copy = (raw.copy() as? NSImage) ?? raw
+        copy.isTemplate = true
+        return copy
+    }()
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            if let img = Self.mark {
+                Image(nsImage: img)
+                    .renderingMode(.template)
+                    .interpolation(.high)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(height: height)
+                    .accessibilityHidden(true)
+            }
+            Text("Made by Morad")
+                .font(.system(size: fontSize, weight: .regular))
+        }
+        .foregroundStyle(.secondary.opacity(opacity))
+        .help("Benign Monster")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Made by Morad, Benign Monster")
     }
 }

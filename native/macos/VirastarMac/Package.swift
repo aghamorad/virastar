@@ -15,7 +15,8 @@ let package = Package(
             resources: [
                 .copy("Resources/modes.json"),
                 .copy("Resources/models.json"),
-                .copy("Resources/Fonts")
+                .copy("Resources/Fonts"),
+                .copy("Resources/benign-monster-octopus.png")
             ]
         ),
         .testTarget(

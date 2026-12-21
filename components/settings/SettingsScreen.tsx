@@ -16,6 +16,7 @@ import {
 } from '@/domain/preferences'
 import rawModels from '@/shared/models.json'
 import { ThemeSwitcher } from '../ThemeSwitcher'
+import { BenignMonsterMark } from '../BenignMonsterMark'
 import { CheckGlyph, ChevronDownGlyph, CloseGlyph, CloudGlyph, CopyGlyph, CpuGlyph } from '../Glyphs'
 
 interface LocalPersianModel {
@@ -533,7 +534,7 @@ export function SettingsScreen() {
       <section className={`space-y-3 border-t border-border pt-4 lg:block lg:pt-5 ${mobileTab === 'more' ? 'block' : 'hidden'}`}>
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-ink">دربارهٔ ویراستار</h2>
-          <span className="text-xs text-ink-soft tabular-nums">Made by Morad</span>
+          <BenignMonsterMark className="text-ink-soft opacity-45" />
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {MORE_APPS.map((app) => (
