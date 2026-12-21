@@ -128,7 +128,8 @@ export function HistoryScreen() {
       {entries.length > 2 && (
         <div className="relative shrink-0">
           <input
-            type="text"
+            type="search"
+            enterKeyHint="search"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)

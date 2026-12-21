@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation'
 import { Star } from './Star'
 import { ThemeSwitcher } from './ThemeSwitcher'
 import { UpdateNotice } from './UpdateNotice'
+import { BenignMonsterMark } from './BenignMonsterMark'
 import {
   CloudGlyph,
   CpuGlyph,
@@ -66,7 +67,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="h-dvh overflow-hidden text-ink lg:h-auto lg:min-h-dvh lg:overflow-visible">
+    <div className="h-dvh overflow-hidden overscroll-none text-ink lg:h-auto lg:min-h-dvh lg:overflow-visible lg:overscroll-auto">
       {/* Hovering Multi-Sheet Liquid Glass Layout (26px radii, 14px open gap) */}
       <div className="mx-auto flex h-full w-full max-w-[1400px] flex-col gap-2.5 px-3 pb-[calc(4.9rem+env(safe-area-inset-bottom))] pt-[max(0.6rem,env(safe-area-inset-top))] sm:px-4 lg:h-auto lg:min-h-dvh lg:flex-row lg:items-start lg:gap-[14px] lg:p-4">
         {/* Mobile Top Glass Bar */}
@@ -170,9 +171,9 @@ export function ScreenShell({ children }: { children: ReactNode }) {
                 </span>
               </Link>
               <ThemeSwitcher />
-              <div className="flex items-center justify-between px-1 text-[11px] text-ink-soft">
-                <span className="font-medium">Made by Morad</span>
-                <span>خصوصی</span>
+              <div className="flex items-center justify-between px-1 text-ink-soft">
+                <BenignMonsterMark />
+                <span className="text-[7.5px] opacity-27">خصوصی</span>
               </div>
             </div>
           </aside>
@@ -239,9 +240,9 @@ export function ScreenShell({ children }: { children: ReactNode }) {
                 موتور ({option.shortLabel})
               </Link>
             </div>
-            <div className="mt-3 flex items-center justify-between border-t border-border pt-2.5 text-[10px] text-ink-soft/70">
-              <span>Made by Morad</span>
-              <span>ویراستار فارسی</span>
+            <div className="mt-3 flex items-center justify-between border-t border-border pt-2.5 text-ink-soft">
+              <BenignMonsterMark />
+              <span className="text-[7.5px] opacity-27">ویراستار فارسی</span>
             </div>
           </div>
         </div>
@@ -262,7 +263,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
                 href={item.href}
                 prefetch={false}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-full px-1.5 py-1 text-[11px] font-bold transition-colors ${
+                className={`flex min-h-[48px] touch-manipulation select-none flex-col items-center justify-center gap-0.5 rounded-full px-1.5 py-1 text-[11px] font-bold transition-colors active:scale-[0.97] ${
                   active ? 'bg-brand text-on-brand' : 'text-ink-soft'
                 }`}
               >
