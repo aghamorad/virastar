@@ -18,9 +18,10 @@ import { MODEL_OPTIONS, modelChoiceFromSettings } from '@/domain/engine'
 import { SIDEBAR_COLLAPSED_KEY } from '@/domain/themes'
 
 const NAV = [
-  { href: '/', match: ['/', '/edit'], label: 'میز ویرایش', icon: EditGlyph },
+  { href: '/', match: ['/', '/edit'], label: 'ویرایش', icon: EditGlyph },
   { href: '/history', match: ['/history'], label: 'نوشته‌ها', icon: HistoryGlyph },
-  { href: '/settings', match: ['/settings', '/styles'], label: 'تنظیمات', icon: SettingsGlyph },
+  { href: '/styles', match: ['/styles'], label: 'سبک‌ها', icon: CloudGlyph },
+  { href: '/settings', match: ['/settings'], label: 'تنظیمات', icon: SettingsGlyph },
 ]
 
 function isNavActive(pathname: string, matches: string[]): boolean {
@@ -40,6 +41,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const [settings] = useSettings()
   const [sidebarHidden, setSidebarHidden] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const currentChoice = modelChoiceFromSettings(settings)
   const option = MODEL_OPTIONS.find((o) => o.id === currentChoice) ?? MODEL_OPTIONS[0]
 
@@ -64,11 +66,11 @@ export function ScreenShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="min-h-dvh text-ink">
+    <div className="h-dvh overflow-hidden text-ink lg:h-auto lg:min-h-dvh lg:overflow-visible">
       {/* Hovering Multi-Sheet Liquid Glass Layout (26px radii, 14px open gap) */}
-      <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col gap-3.5 px-3 pb-24 pt-3 sm:px-4 lg:flex-row lg:items-start lg:gap-[14px] lg:p-4">
+      <div className="mx-auto flex h-full w-full max-w-[1400px] flex-col gap-2.5 px-3 pb-[calc(4.9rem+env(safe-area-inset-bottom))] pt-[max(0.6rem,env(safe-area-inset-top))] sm:px-4 lg:h-auto lg:min-h-dvh lg:flex-row lg:items-start lg:gap-[14px] lg:p-4">
         {/* Mobile Top Glass Bar */}
-        <header className="glass-sheet relative z-30 flex items-center justify-between gap-2 px-3.5 py-2 lg:hidden">
+        <header className="glass-sheet relative z-30 flex shrink-0 items-center justify-between gap-2 px-3 py-1.5 lg:hidden">
           <Link
             href="/"
             className="flex min-h-[42px] items-center gap-2 rounded-full px-1.5 text-ink"
@@ -80,20 +82,16 @@ export function ScreenShell({ children }: { children: ReactNode }) {
             <span className="text-base font-extrabold tracking-tight">ویراستار</span>
           </Link>
 
-          <div className="flex items-center gap-2">
-            <Link
-              href="/settings"
-              className="v-chip min-h-[38px] max-w-[140px] px-2.5 text-xs"
-              title="تغییر موتور هوش مصنوعی"
-            >
-              {option.kind === 'online' ? (
-                <CloudGlyph size={14} className="shrink-0 text-brand" />
-              ) : (
-                <CpuGlyph size={14} className="shrink-0 text-accent" />
-              )}
-              <span className="truncate">{option.shortLabel}</span>
-            </Link>
+          <div className="flex items-center gap-1.5">
             <ThemeSwitcher compact />
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-base font-bold text-ink cursor-pointer"
+              aria-label="منو و گزینه‌های بیشتر"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+            </button>
           </div>
         </header>
 
@@ -181,7 +179,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
         )}
 
         {/* Main Hovering Workspace Glass Sheet */}
-        <div className="glass-sheet flex min-w-0 flex-1 flex-col overflow-x-clip lg:min-h-[calc(100dvh-2rem)]">
+        <div className="glass-sheet flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:min-h-[calc(100dvh-2rem)] lg:overflow-x-clip lg:overflow-y-visible">
           <UpdateNotice />
           {sidebarHidden && (
             <div className="hidden items-center justify-between border-b border-border px-5 py-2.5 lg:flex">
@@ -200,20 +198,61 @@ export function ScreenShell({ children }: { children: ReactNode }) {
               <ThemeSwitcher compact />
             </div>
           )}
-          <main className="flex-1 px-4 py-4 sm:px-6 sm:py-6">{children}</main>
-          <footer className="flex items-center justify-between border-t border-border px-5 py-3 text-xs text-ink-soft lg:hidden">
-            <span className="font-medium">Made by Morad</span>
-            <span>ویراستار فارسی</span>
-          </footer>
+          <main className="flex min-h-0 flex-1 flex-col overflow-hidden px-3.5 py-3 sm:px-6 sm:py-5 lg:block lg:overflow-visible">{children}</main>
         </div>
       </div>
 
-      {/* Mobile Hovering Capsule Dock (3 clean destinations) */}
+      {/* Mobile Hamburger Menu Sheet */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/45 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="glass-sheet-strong w-full rounded-b-none rounded-t-3xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="منوی ویراستار"
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-border pb-2.5">
+              <span className="text-sm font-extrabold text-ink">منو و موتور</span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-surface text-sm text-ink cursor-pointer"
+                aria-label="بستن منو"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <Link href="/edit" onClick={() => setMobileMenuOpen(false)} className="v-btn-ghost min-h-[46px] justify-start text-xs">
+                میز ویرایش
+              </Link>
+              <Link href="/styles" onClick={() => setMobileMenuOpen(false)} className="v-btn-ghost min-h-[46px] justify-start text-xs">
+                ۱۳ سبک نگارش
+              </Link>
+              <Link href="/history" onClick={() => setMobileMenuOpen(false)} className="v-btn-ghost min-h-[46px] justify-start text-xs">
+                نوشته‌های ذخیره‌شده
+              </Link>
+              <Link href="/settings" onClick={() => setMobileMenuOpen(false)} className="v-btn-ghost min-h-[46px] justify-start text-xs">
+                موتور ({option.shortLabel})
+              </Link>
+            </div>
+            <div className="mt-3 flex items-center justify-between border-t border-border pt-2.5 text-[10px] text-ink-soft/70">
+              <span>Made by Morad</span>
+              <span>ویراستار فارسی</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Hovering Capsule Dock (4 clean destinations) */}
       <nav
-        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto max-w-sm lg:hidden"
+        className="fixed inset-x-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-40 mx-auto max-w-sm lg:hidden"
         aria-label="ناوبری پایین"
       >
-        <div className="glass-dock grid grid-cols-3 gap-1 p-1.5">
+        <div className="glass-dock grid grid-cols-4 gap-1 p-1">
           {NAV.map((item) => {
             const active = isNavActive(pathname, item.match)
             const Icon = item.icon
@@ -223,11 +262,11 @@ export function ScreenShell({ children }: { children: ReactNode }) {
                 href={item.href}
                 prefetch={false}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1 text-[11px] font-bold transition-colors ${
+                className={`flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-full px-1.5 py-1 text-[11px] font-bold transition-colors ${
                   active ? 'bg-brand text-on-brand' : 'text-ink-soft'
                 }`}
               >
-                <Icon size={17} />
+                <Icon size={16} />
                 <span>{item.label}</span>
               </Link>
             )

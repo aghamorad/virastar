@@ -32,6 +32,8 @@ export function HistoryScreen() {
   const [confirming, setConfirming] = useState(false)
   const [search, setSearch] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [page, setPage] = useState(0)
+  const MOBILE_PER_PAGE = 2
 
   function reopen(e: (typeof entries)[number]) {
     saveDraft({ input: e.input, modeId: e.modeId })
@@ -75,11 +77,15 @@ export function HistoryScreen() {
     )
   }
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / MOBILE_PER_PAGE))
+  const safePage = Math.min(page, totalPages - 1)
+  const mobileSlice = filtered.slice(safePage * MOBILE_PER_PAGE, (safePage + 1) * MOBILE_PER_PAGE)
+
   return (
-    <div className="mx-auto max-w-5xl space-y-6 pb-8">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+    <div className="mx-auto flex h-full max-w-5xl flex-col gap-3 lg:block lg:h-auto lg:space-y-6 lg:pb-8">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border pb-3 lg:gap-3 lg:pb-4">
         <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-ink">نوشته‌های ذخیره‌شده</h1>
+          <h1 className="text-xl font-extrabold tracking-tight text-ink lg:text-2xl">نوشته‌های ذخیره‌شده</h1>
           <p className="mt-0.5 text-xs text-ink-soft tabular-nums sm:text-sm">
             {entries.length.toLocaleString('fa-IR')} دست‌نوشته در حافظهٔ محلی دستگاه
           </p>
@@ -120,11 +126,14 @@ export function HistoryScreen() {
       </header>
 
       {entries.length > 2 && (
-        <div className="relative">
+        <div className="relative shrink-0">
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(0)
+            }}
             placeholder="جست‌وجو در نوشته‌ها…"
             className="v-field text-sm"
           />
@@ -141,7 +150,75 @@ export function HistoryScreen() {
         </div>
       )}
 
-      <ul className="space-y-3.5">
+      {/* Mobile: Paginated 2-Item List (Zero Scroll) */}
+      <ul className="flex min-h-0 flex-1 flex-col gap-2.5 lg:hidden">
+        {mobileSlice.map((e) => {
+          const mode = getMode(e.modeId)
+          const words = countWords(e.output)
+          const isCopied = copiedId === e.id
+          return (
+            <li key={e.id} className="glass-inset space-y-2 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-highlight text-brand">
+                    <ModeGlyph modeId={e.modeId} size={16} />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="truncate text-sm font-bold text-ink">{e.title}</h3>
+                    <p className="truncate text-[11px] text-ink-soft tabular-nums">
+                      {mode.label} · {words.toLocaleString('fa-IR')} واژه
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => remove(e.id)}
+                  className="v-btn-ghost min-h-[34px] px-2 text-xs text-brand"
+                  aria-label="حذف این نوشته"
+                >
+                  <CloseGlyph size={13} />
+                </button>
+              </div>
+              <p className="line-clamp-2 text-xs leading-relaxed text-ink-soft">{e.output}</p>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => void copyEntry(e.id, e.output)} className="v-btn-ghost min-h-[38px] flex-1 text-xs">
+                  {isCopied ? <CheckGlyph size={14} className="text-success" /> : <CopyGlyph size={14} />}
+                  <span>{isCopied ? 'کپی شد' : 'کپی'}</span>
+                </button>
+                <button type="button" onClick={() => reopen(e)} className="v-btn-primary min-h-[38px] flex-1 text-xs">
+                  ویرایش مجدد
+                </button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+      {totalPages > 1 && (
+        <div className="mt-auto flex shrink-0 items-center justify-between border-t border-border pt-2.5 lg:hidden">
+          <button
+            type="button"
+            disabled={safePage === 0}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            className="v-btn-ghost min-h-[40px] px-4 text-xs disabled:opacity-40"
+          >
+            قبلی
+          </button>
+          <span className="text-xs font-semibold text-ink-soft tabular-nums">
+            {(safePage + 1).toLocaleString('fa-IR')} / {totalPages.toLocaleString('fa-IR')}
+          </span>
+          <button
+            type="button"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            className="v-btn-ghost min-h-[40px] px-4 text-xs disabled:opacity-40"
+          >
+            بعدی
+          </button>
+        </div>
+      )}
+
+      {/* Desktop: Full List */}
+      <ul className="hidden space-y-3.5 lg:block">
         {filtered.map((e) => {
           const mode = getMode(e.modeId)
           const words = countWords(e.output)

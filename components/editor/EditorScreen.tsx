@@ -81,6 +81,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   const [showAllModes, setShowAllModes] = useState(false)
   const [showTuning, setShowTuning] = useState(false)
   const [showStash, setShowStash] = useState(false)
+  const [mobilePane, setMobilePane] = useState<'draft' | 'output'>('draft')
   const [prefs, setPrefs] = useState<WritingPreferences>(DEFAULT_WRITING_PREFS)
   const [input, setInput] = useState('')
   const [sourceSnapshot, setSourceSnapshot] = useState('')
@@ -241,6 +242,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
       })
       setResult(res)
       setOutputView('diff')
+      setMobilePane('output')
       playTactileSound(activeTheme, 'special')
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'در ویرایش متن خطایی پیش آمد.')
@@ -389,10 +391,12 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
         : null
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-5">
+    <div className="mx-auto flex h-full max-w-6xl flex-col gap-2.5 lg:block lg:h-auto lg:space-y-5">
       {/* Calm Single-Line Tone Bar + Primary Action */}
-      <div className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible lg:pb-0">
+      <div className="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border pb-2.5 lg:gap-3 lg:pb-4">
+        {/* Mobile: Single compact mode selector button (zero sideways chip scroll) */}
+        <div className="flex min-w-0 items-center gap-1.5 lg:flex-1 lg:flex-wrap lg:overflow-visible lg:pb-0">
+          <div className="hidden min-w-0 flex-1 items-center gap-1.5 lg:flex lg:flex-wrap">
           {quickModes.map((m) => {
             const active = m.id === modeId
             return (
@@ -411,6 +415,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               </button>
             )
           })}
+          </div>
 
           {/* All 13 Styles Popover */}
           <div className="relative" ref={pickerRef}>
@@ -420,7 +425,8 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               aria-expanded={showAllModes}
               className={`v-chip text-xs sm:text-[13px] ${!isQuickMode ? 'v-chip-active' : ''}`}
             >
-              <span>{!isQuickMode ? mode.label : 'سایر سبک‌ها'}</span>
+              <span className="lg:hidden">{mode.label}</span>
+              <span className="hidden lg:inline">{!isQuickMode ? mode.label : 'سایر سبک‌ها'}</span>
               <ChevronDownGlyph size={13} />
             </button>
 
@@ -433,7 +439,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                 <p className="mb-2 px-1 text-xs font-bold text-ink-soft">
                   همهٔ {faNum(MODES.length)} سبک نگارش
                 </p>
-                <div className="grid max-h-[300px] grid-cols-2 gap-1.5 overflow-y-auto">
+                <div className="grid grid-cols-2 gap-1.5">
                   {MODES.map((m) => {
                     const active = m.id === modeId
                     return (
@@ -441,7 +447,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                         key={m.id}
                         type="button"
                         onClick={() => selectMode(m.id)}
-                        className={`flex min-h-[50px] flex-col items-start justify-center rounded-2xl border px-3 py-2 text-start transition-colors cursor-pointer ${
+                        className={`flex min-h-[40px] flex-col items-start justify-center rounded-xl border px-2.5 py-1.5 text-start transition-colors cursor-pointer lg:min-h-[50px] lg:rounded-2xl lg:px-3 lg:py-2 ${
                           active
                             ? 'border-brand bg-highlight text-ink'
                             : 'border-border bg-paper-deep text-ink hover:border-brand/40'
@@ -451,7 +457,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                           <ModeGlyph modeId={m.id} size={14} className="shrink-0 text-brand" />
                           <span className="truncate">{m.label}</span>
                         </span>
-                        <span className="mt-0.5 truncate text-[11px] text-ink-soft">
+                        <span className="mt-0.5 hidden truncate text-[11px] text-ink-soft lg:block">
                           {m.tagline}
                         </span>
                       </button>
@@ -464,28 +470,29 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
         </div>
 
         {/* The One Primary Action + Quiet Tuning Trigger */}
-        <div className="flex w-full items-center gap-2 lg:w-auto">
+        <div className="flex shrink-0 items-center gap-1.5 lg:w-auto lg:gap-2">
           <button
             type="button"
             onClick={() => setShowTuning((v) => !v)}
             aria-expanded={showTuning}
-            className={`v-chip shrink-0 text-xs ${
+            className={`v-chip min-h-[38px] shrink-0 px-2.5 text-xs ${
               showTuning || prefs.length !== 'normal' || prefs.intensity !== 'balanced' || prefs.glossary.length > 0
                 ? 'border-brand text-brand'
                 : ''
             }`}
             title="تنظیم طول، شدت تغییر و واژه‌نامه"
           >
-            <span>دقت و طول</span>
+            <span className="lg:hidden">تنظیم</span>
+            <span className="hidden lg:inline">دقت و طول</span>
           </button>
           <button
             type="button"
             onClick={() => void handleEdit()}
             disabled={busy || !input.trim()}
-            className="v-btn-primary flex-1 shrink-0 px-6 lg:flex-none"
+            className="v-btn-primary min-h-[38px] shrink-0 px-4 text-xs lg:min-h-[44px] lg:px-6 lg:text-sm"
             title="اجرای ویرایش (⌘↵)"
           >
-            <EditGlyph size={16} />
+            <EditGlyph size={15} />
             <span>{busy ? 'در حال ویرایش…' : 'ویرایش'}</span>
           </button>
         </div>
@@ -555,18 +562,40 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
         </div>
       )}
 
+      {/* Mobile Draft / Output Switcher (zero stacked-pane scrolling) */}
+      <div className="grid shrink-0 grid-cols-2 gap-1 rounded-full border border-border bg-paper-deep p-1 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePane('draft')}
+          className={`min-h-[38px] rounded-full text-xs font-bold transition-colors cursor-pointer ${
+            mobilePane === 'draft' ? 'bg-brand text-on-brand' : 'text-ink-soft'
+          }`}
+        >
+          پیش‌نویس ({faNum(words)})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('output')}
+          className={`min-h-[38px] rounded-full text-xs font-bold transition-colors cursor-pointer ${
+            mobilePane === 'output' ? 'bg-brand text-on-brand' : 'text-ink-soft'
+          }`}
+        >
+          نتیجه{changeCount > 0 ? ` (${faNum(changeCount)})` : ''}
+        </button>
+      </div>
+
       {/* Clean Dual Writing Canvas (Draft | Refined with Word-Level Diff) */}
-      <div className="grid items-stretch gap-4 lg:grid-cols-2">
+      <div className="grid min-h-0 flex-1 items-stretch gap-4 lg:grid-cols-2">
         {/* Draft Pane */}
-        <section className="glass-inset flex min-h-[380px] flex-col overflow-hidden lg:min-h-[520px]">
-          <div className="flex min-h-[54px] items-center justify-between gap-2 border-b border-border px-4 py-2">
-            <div className="flex items-center gap-2">
+        <section className={`glass-inset min-h-0 flex-col overflow-hidden lg:flex lg:min-h-[520px] ${mobilePane === 'draft' ? 'flex flex-1' : 'hidden'}`}>
+          <div className="flex min-h-[48px] flex-wrap items-center justify-between gap-1.5 border-b border-border px-3 py-2 lg:min-h-[54px] lg:px-4">
+            <div className="hidden items-center gap-2 lg:flex">
               <span className="text-sm font-bold text-ink">پیش‌نویس</span>
               <span className="text-xs text-ink-soft tabular-nums">
                 {faNum(words)} واژه
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex w-full items-center justify-between gap-1 lg:w-auto lg:justify-end lg:gap-1.5">
               <button
                 type="button"
                 onClick={() => insertAtCursor('\u200c')}
@@ -653,8 +682,8 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                   هنوز متنی در کلیپ‌بورد ذخیره نکرده‌اید. متن‌های پرکاربرد یا ناتمام را اینجا نگه دارید تا هر وقت برگشتید در دسترس باشند.
                 </p>
               ) : (
-                <div className="max-h-[160px] space-y-1.5 overflow-y-auto">
-                  {stash.items.map((item) => (
+                <div className="space-y-1.5">
+                  {stash.items.slice(0, 4).map((item) => (
                     <div
                       key={item.id}
                       className="flex items-center justify-between gap-2 rounded-xl border border-border bg-paper-deep px-3 py-1.5 text-xs"
@@ -742,10 +771,10 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="متن فارسی خود را اینجا بنویسید یا بچسبانید…"
-            className="min-h-[280px] flex-1 resize-none bg-transparent p-5 text-start text-[17px] leading-[1.9] text-ink placeholder:text-ink-soft/55"
+            className="min-h-0 flex-1 resize-none bg-transparent p-3.5 text-start text-[16px] leading-[1.8] text-ink placeholder:text-ink-soft/55 lg:min-h-[280px] lg:p-5 lg:text-[17px] lg:leading-[1.9]"
           />
 
-          <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-2 lg:px-4 lg:py-2.5">
             <div className="flex items-center gap-2">
               {dictation.supported && (
                 <button
@@ -768,14 +797,14 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                 </button>
               )}
             </div>
-            <span className="text-[11px] text-ink-soft">
+            <span className="hidden text-[11px] text-ink-soft lg:inline">
               {mode.tagline} · ⌘↵
             </span>
           </div>
         </section>
 
         {/* Refined Output Pane */}
-        <section className="glass-inset flex min-h-[380px] flex-col overflow-hidden lg:min-h-[520px]">
+        <section className={`glass-inset min-h-0 flex-col overflow-hidden lg:flex lg:min-h-[520px] ${mobilePane === 'output' ? 'flex flex-1' : 'hidden'}`}>
           <div className="flex min-h-[54px] flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
             <div className="flex items-center gap-2">
               <span className="text-sm font-bold text-ink">
@@ -816,7 +845,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-5">
+          <div className="min-h-0 flex-1 overflow-hidden p-4 lg:overflow-y-auto lg:p-5">
             {busy && !liveOutput && (
               <p className="text-sm text-ink-soft">در حال بررسی و بازنویسی…</p>
             )}
@@ -898,8 +927,8 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-2 border-t border-border px-3.5 py-2.5">
-            <div className="flex items-center gap-1 overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => void handleCopy()}

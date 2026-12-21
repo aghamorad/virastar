@@ -49,6 +49,7 @@ export function SettingsScreen() {
   const [newTerm, setNewTerm] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [showModels, setShowModels] = useState(false)
+  const [mobileTab, setMobileTab] = useState<'engine' | 'glossary' | 'more'>('engine')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [savedNotice, setSavedNotice] = useState(false)
 
@@ -100,13 +101,13 @@ export function SettingsScreen() {
     LOCAL_CATALOG.find((m) => m.id === prefs.preferredLocalModelId) ?? LOCAL_CATALOG[0]
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
+    <div className="mx-auto flex h-full max-w-2xl flex-col gap-3 lg:block lg:h-auto lg:space-y-6">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border pb-3 lg:pb-4">
         <div>
           <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
             تنظیمات
           </h1>
-          <p className="mt-0.5 text-xs text-ink-soft sm:text-sm">
+          <p className="mt-0.5 hidden text-xs text-ink-soft sm:text-sm lg:block">
             ویراستار بدون هیچ تنظیم پیچیده‌ای آمادهٔ کار است.
           </p>
         </div>
@@ -118,8 +119,30 @@ export function SettingsScreen() {
         )}
       </header>
 
+      {/* Mobile Sub-Tabs (Zero Scroll) */}
+      <div className="grid shrink-0 grid-cols-3 gap-1 rounded-full border border-border bg-paper-deep p-1 lg:hidden">
+        {(
+          [
+            ['engine', 'موتور'],
+            ['glossary', 'واژه‌نامه'],
+            ['more', 'ظاهر و درباره'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setMobileTab(id)}
+            className={`min-h-[38px] rounded-full text-xs font-bold transition-colors cursor-pointer ${
+              mobileTab === id ? 'bg-brand text-on-brand' : 'text-ink-soft'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* Primary Simple Choice */}
-      <section className="space-y-3" aria-label="حالت ویرایش">
+      <section className={`space-y-2 lg:block lg:space-y-3 ${mobileTab === 'engine' ? 'block' : 'hidden'}`} aria-label="حالت ویرایش">
         <h2 className="text-sm font-bold text-ink">موتور ویرایش</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <button
@@ -176,7 +199,7 @@ export function SettingsScreen() {
       </section>
 
       {/* Personal Glossary */}
-      <section className="space-y-3 border-t border-border pt-5">
+      <section className={`space-y-3 border-t border-border pt-4 lg:block lg:pt-5 ${mobileTab === 'glossary' ? 'block border-t-0 pt-0 lg:border-t lg:pt-5' : 'hidden'}`}>
         <div>
           <h2 className="text-sm font-bold text-ink">واژه‌نامهٔ من (واژه‌های قفل‌شده)</h2>
           <p className="mt-0.5 text-xs text-ink-soft">
@@ -224,7 +247,7 @@ export function SettingsScreen() {
       </section>
 
       {/* Local Persian Model Catalog (Base: IbnSina 3B + Downloadable Alternatives) */}
-      <section className="space-y-3 border-t border-border pt-5">
+      <section className={`space-y-2 border-t border-border pt-3 lg:block lg:space-y-3 lg:pt-5 ${mobileTab === 'engine' ? 'block' : 'hidden'}`}>
         <button
           type="button"
           onClick={() => setShowModels((v) => !v)}
@@ -297,7 +320,7 @@ export function SettingsScreen() {
       </section>
 
       {/* Appearance */}
-      <section className="space-y-3 border-t border-border pt-5">
+      <section className={`space-y-3 border-t border-border pt-4 lg:block lg:pt-5 ${mobileTab === 'more' ? 'block border-t-0 pt-0 lg:border-t lg:pt-5' : 'hidden'}`}>
         <h2 className="text-sm font-bold text-ink">ظاهر</h2>
         <div className="max-w-xs">
           <ThemeSwitcher />
@@ -305,7 +328,7 @@ export function SettingsScreen() {
       </section>
 
       {/* Collapsed Advanced Settings */}
-      <section className="space-y-4 border-t border-border pt-5">
+      <section className={`space-y-2 border-t border-border pt-3 lg:block lg:space-y-4 lg:pt-5 ${mobileTab === 'engine' ? 'block' : 'hidden'}`}>
         <button
           type="button"
           onClick={() => setShowAdvanced((v) => !v)}
@@ -507,7 +530,7 @@ export function SettingsScreen() {
       </section>
 
       {/* About & More Apps by Morad */}
-      <section className="space-y-3 border-t border-border pt-5">
+      <section className={`space-y-3 border-t border-border pt-4 lg:block lg:pt-5 ${mobileTab === 'more' ? 'block' : 'hidden'}`}>
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-ink">دربارهٔ ویراستار</h2>
           <span className="text-xs text-ink-soft tabular-nums">Made by Morad</span>
