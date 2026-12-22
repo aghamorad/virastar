@@ -43,6 +43,12 @@ def main() -> int:
     android_pub = ROOT / "native/android/app/src/main/assets/public/index.html"
     check(ios_pub.is_file() and android_pub.is_file(), "Capacitor iOS/Android public/index.html exist")
 
+    mac_upd = (ROOT / "native/macos/VirastarMac/Sources/VirastarMac/SelfUpdater.swift").read_text(encoding="utf-8")
+    check("isAllowedUpdateURL" in mac_upd and "parseExpectedSHA256" in mac_upd and 'mv "$1" "$2"' in mac_upd,
+          "VirastarMac SelfUpdater enforces fail-closed SHA-256, HTTPS host check & safe argv")
+    android_wf = (ROOT / ".github/workflows/android-build.yml").read_text(encoding="utf-8")
+    check("SHA256SUMS.txt" in android_wf, "android-build.yml publishes SHA256SUMS.txt")
+
     print(f"\nVirastar mobile harness: {len(ERRORS)} failure(s).")
     return 1 if ERRORS else 0
 
