@@ -54,8 +54,38 @@ final class SelfUpdater: ObservableObject {
         }
     }
 
+    nonisolated static func isAllowedUpdateURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return false }
+        return host == "github.com"
+            || host == "objects.githubusercontent.com"
+            || host == "release-assets.githubusercontent.com"
+    }
+
+    nonisolated static func parseExpectedSHA256(_ text: String, assetName: String) -> String? {
+        let target = assetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        for raw in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
+            let parts = raw.trimmingCharacters(in: .whitespaces).split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 2 else { continue }
+            let hash = parts[0].lowercased()
+            let file = String(parts[1]).trimmingCharacters(in: CharacterSet(charactersIn: "*")).split(separator: "/").last.map(String.init) ?? ""
+            if hash.count == 64, hash.allSatisfy({ $0.isHexDigit }), file.caseInsensitiveCompare(target) == .orderedSame {
+                return hash
+            }
+        }
+        return nil
+    }
+
     func installAvailableUpdate() async {
         guard let info = available, let assetURL = info.assetURL, !isInstalling else { return }
+        guard Self.isAllowedUpdateURL(assetURL) else {
+            statusMessage = "پیوند دریافت از دامنهٔ رسمی GitHub HTTPS نیست؛ نصب لغو شد."
+            return
+        }
+        guard let sumURL = info.checksumsURL, Self.isAllowedUpdateURL(sumURL) else {
+            statusMessage = "این نسخه فایل SHA256SUMS.txt ندارد؛ نصب تأییدنشده انجام نشد."
+            return
+        }
         isInstalling = true
         statusMessage = "در حال دریافت نسخهٔ \(info.version)…"
         defer { isInstalling = false }
@@ -67,16 +97,17 @@ final class SelfUpdater: ObservableObject {
                 return
             }
 
-            if let sumURL = info.checksumsURL {
-                let (sumData, _) = try await URLSession.shared.data(from: sumURL)
-                let sumText = String(data: sumData, encoding: .utf8) ?? ""
-                let digest = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
-                let assetName = assetURL.lastPathComponent
-                let expectedLine = sumText.split(separator: "\n").first { $0.contains(assetName) }
-                if let line = expectedLine, !line.lowercased().contains(digest.lowercased()) {
-                    statusMessage = "بررسی امنیت فایل (SHA-256) ناموفق بود. نصب لغو شد."
-                    return
-                }
+            let (sumData, sumResp) = try await URLSession.shared.data(from: sumURL)
+            guard let sumHTTP = sumResp as? HTTPURLResponse, (200..<300).contains(sumHTTP.statusCode),
+                  let sumText = String(data: sumData, encoding: .utf8),
+                  let expected = Self.parseExpectedSHA256(sumText, assetName: assetURL.lastPathComponent) else {
+                statusMessage = "بررسی امنیت فایل (SHA-256) ناموفق بود. نصب لغو شد."
+                return
+            }
+            let digest = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
+            guard digest.lowercased() == expected.lowercased() else {
+                statusMessage = "بررسی امنیت فایل (SHA-256) ناموفق بود. نصب لغو شد."
+                return
             }
 
             let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("virastar-update-\(UUID().uuidString)")
@@ -105,19 +136,19 @@ final class SelfUpdater: ObservableObject {
             let backup = tmpDir.appendingPathComponent("Virastar.backup.app")
             let script = """
             sleep 1
-            rm -rf "\(backup.path)"
-            mv "\(targetApp.path)" "\(backup.path)" || exit 1
-            if mv "\(newApp.path)" "\(targetApp.path)"; then
-              open "\(targetApp.path)"
-              rm -rf "\(tmpDir.path)"
+            rm -rf "$2"
+            mv "$1" "$2" || exit 1
+            if mv "$3" "$1"; then
+              open "$1"
+              rm -rf "$4"
             else
-              mv "\(backup.path)" "\(targetApp.path)"
-              open "\(targetApp.path)"
+              mv "$2" "$1"
+              open "$1"
             fi
             """
             let sh = Process()
             sh.executableURL = URL(fileURLWithPath: "/bin/sh")
-            sh.arguments = ["-c", script]
+            sh.arguments = ["-c", script, "virastar-update", targetApp.path, backup.path, newApp.path, tmpDir.path]
             try sh.run()
             NSApp.terminate(nil)
         } catch {

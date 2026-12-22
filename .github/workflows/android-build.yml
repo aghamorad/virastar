@@ -57,10 +57,11 @@ jobs:
           name: virastar-apk
           path: native/android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Attach APK to the release
+      - name: Attach APK and SHA256SUMS.txt to the release
         if: github.event_name == 'release'
         run: |
           cp native/android/app/build/outputs/apk/debug/app-debug.apk /tmp/virastar.apk
-          gh release upload "${{ github.event.release.tag_name }}" /tmp/virastar.apk --clobber
+          (cd /tmp && sha256sum virastar.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release upload "${{ github.event.release.tag_name }}" /tmp/virastar.apk /tmp/SHA256SUMS.txt --clobber
         env:
           GH_TOKEN: ${{ github.token }}
