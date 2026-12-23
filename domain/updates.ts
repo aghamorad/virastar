@@ -121,6 +121,28 @@ export async function latestReleaseInfoViaRedirect(): Promise<ReleaseUpdateInfo 
 }
 
 export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo | null> {
+  // Same-origin version.json avoids browser CORS and GitHub's 60 req/hr API limit.
+  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    try {
+      const localResp = await fetch('/version.json', { cache: 'no-store' })
+      if (localResp.ok) {
+        const localData = await localResp.json()
+        const localVer = String(localData?.version ?? localData?.tag ?? '').trim().replace(/^v/i, '')
+        if (localVer) {
+          return {
+            version: localVer,
+            releaseUrl: String(localData?.releaseUrl ?? DOWNLOAD),
+            apkUrl: String(localData?.apkUrl ?? ''),
+            assetName: String(localData?.assetName ?? 'virastar.apk'),
+            checksumsUrl: String(localData?.checksumsUrl ?? ''),
+            notes: '',
+          }
+        }
+      }
+    } catch {
+      /* fall through to GitHub */
+    }
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT)
   try {

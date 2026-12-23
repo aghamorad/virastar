@@ -4,7 +4,10 @@
   "version": "3.0.0",
   "description": "ویرایش و بازنویسی فارسی در Gmail، LinkedIn، X و هر صفحهٔ وب با ۱۳ سبک نگارش.",
   "permissions": ["contextMenus", "activeTab", "scripting", "storage"],
-  "host_permissions": ["https://virastar-edit.kharkhan.workers.dev/*"],
+  "host_permissions": [
+    "https://virastar-edit.kharkhan.workers.dev/*",
+    "https://github.com/aghamorad/virastar/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },

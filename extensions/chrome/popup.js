@@ -55,17 +55,28 @@ async function init() {
     }
   });
 
-  // Quiet in-extension release check
+  // Quiet in-extension release check (redirect fallback avoids GitHub's 60 req/hr API limit)
   try {
+    let tag = '';
     const r = await fetch('https://api.github.com/repos/aghamorad/virastar/releases/latest', {
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (r.ok) {
       const d = await r.json();
-      const tag = String(d.tag_name || '').replace(/^v/i, '');
-      if (tag && tag !== EXT_VERSION) {
-        updateNote.textContent = `نسخهٔ ${tag} موجود است`;
+      tag = String(d.tag_name || '').replace(/^v/i, '');
+    } else {
+      const hr = await fetch('https://github.com/aghamorad/virastar/releases/latest', {
+        method: 'HEAD',
+        redirect: 'follow',
+      });
+      const finalUrl = hr.url || '';
+      const idx = finalUrl.indexOf('/releases/tag/');
+      if (idx >= 0) {
+        tag = finalUrl.slice(idx + '/releases/tag/'.length).split('?')[0].replace(/\/+$/, '').replace(/^v/i, '');
       }
+    }
+    if (tag && tag !== EXT_VERSION) {
+      updateNote.textContent = `نسخهٔ ${tag} موجود است`;
     }
   } catch {
     /* quiet */
