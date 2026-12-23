@@ -78,6 +78,48 @@ export function detectRuntimePlatform(): 'android' | 'ios' | 'web' {
   return 'web'
 }
 
+export async function latestReleaseInfoViaRedirect(): Promise<ReleaseUpdateInfo | null> {
+  try {
+    const res = await fetch(`https://github.com/${REPO}/releases/latest`, {
+      method: 'HEAD',
+      redirect: 'follow',
+      cache: 'no-store',
+    })
+    const finalUrl = res.url || ''
+    const idx = finalUrl.indexOf('/releases/tag/')
+    if (idx < 0) return null
+    const rawTag = finalUrl.slice(idx + '/releases/tag/'.length).split('?')[0].replace(/\/+$/, '')
+    const version = rawTag.replace(/^v/i, '')
+    if (!version) return null
+    const sumsUrl = `https://github.com/${REPO}/releases/download/${rawTag}/SHA256SUMS.txt`
+    const sumsResp = await fetch(sumsUrl, { cache: 'no-store' })
+    if (!sumsResp.ok) return null
+    const sumsText = await sumsResp.text()
+    let apkUrl = ''
+    let assetName = 'virastar.apk'
+    for (const line of sumsText.split('\n')) {
+      const parts = line.trim().split(/\s+/)
+      if (parts.length < 2) continue
+      const name = parts[parts.length - 1].replace(/^\*/, '')
+      if (name.toLowerCase().endsWith('.apk')) {
+        assetName = name
+        apkUrl = `https://github.com/${REPO}/releases/download/${rawTag}/${name}`
+        break
+      }
+    }
+    return {
+      version,
+      releaseUrl: finalUrl,
+      apkUrl,
+      assetName,
+      checksumsUrl: sumsUrl,
+      notes: '',
+    }
+  } catch {
+    return null
+  }
+}
+
 export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT)
@@ -90,7 +132,9 @@ export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo | null> {
         cache: 'no-store',
       },
     )
-    if (!response.ok) return null
+    if (!response.ok) {
+      return await latestReleaseInfoViaRedirect()
+    }
     const payload = await response.json()
     const version = String(payload?.tag_name ?? '')
       .trim()

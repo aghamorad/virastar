@@ -33,6 +33,7 @@ final class SelfUpdater: ObservableObject {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let tag = obj["tag_name"] as? String else {
+                await checkViaRedirect()
                 return
             }
             let cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,7 +51,37 @@ final class SelfUpdater: ObservableObject {
                 available = MacUpdateInfo(version: cleaned, assetURL: assetURL, checksumsURL: checksumsURL)
             }
         } catch {
-            // Stay silent on network/rate-limit errors so startup stays calm.
+            await checkViaRedirect()
+        }
+    }
+
+    private func checkViaRedirect() async {
+        guard let latestPage = URL(string: "https://github.com/aghamorad/virastar/releases/latest") else { return }
+        var headReq = URLRequest(url: latestPage, timeoutInterval: 10)
+        headReq.httpMethod = "HEAD"
+        headReq.setValue("VirastarMac/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
+        guard let (_, resp) = try? await URLSession.shared.data(for: headReq),
+              let http = resp as? HTTPURLResponse, (200...399).contains(http.statusCode),
+              let finalURL = http.url else { return }
+        let comps = finalURL.pathComponents
+        guard let idx = comps.firstIndex(of: "tag"), idx + 1 < comps.count else { return }
+        let rawTag = comps[idx + 1]
+        let cleaned = rawTag.replacingOccurrences(of: "v", with: "", options: [.anchored, .caseInsensitive])
+        guard Self.isNewer(cleaned, than: Self.currentVersion) else { return }
+        guard let sumsURL = URL(string: "https://github.com/aghamorad/virastar/releases/download/\(rawTag)/SHA256SUMS.txt"),
+              let (sumsData, sumsResp) = try? await URLSession.shared.data(from: sumsURL),
+              let sHttp = sumsResp as? HTTPURLResponse, (200..<300).contains(sHttp.statusCode),
+              let sumsText = String(data: sumsData, encoding: .utf8) else { return }
+        for raw in sumsText.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
+            let parts = raw.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 2 else { continue }
+            let fname = String(parts.last!).trimmingCharacters(in: CharacterSet(charactersIn: "*"))
+            let low = fname.lowercased()
+            if (low.hasSuffix("mac.zip") || low.contains("virastar-mac")),
+               let dl = URL(string: "https://github.com/aghamorad/virastar/releases/download/\(rawTag)/\(fname)") {
+                available = MacUpdateInfo(version: cleaned, assetURL: dl, checksumsURL: sumsURL)
+                return
+            }
         }
     }
 
