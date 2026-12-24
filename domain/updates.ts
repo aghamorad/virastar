@@ -113,7 +113,6 @@ export async function latestReleaseInfoViaRedirect(): Promise<ReleaseUpdateInfo 
       apkUrl,
       assetName,
       checksumsUrl: sumsUrl,
-      notes: '',
     }
   } catch {
     return null
@@ -124,7 +123,9 @@ export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo | null> {
   // Same-origin version.json avoids browser CORS and GitHub's 60 req/hr API limit.
   if (typeof window !== 'undefined' && typeof fetch === 'function') {
     try {
-      const localResp = await fetch('/version.json', { cache: 'no-store' })
+      // GitHub Pages serves the app under a base path (/virastar); local dev uses ''.
+      const basePath = (process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/+$/, '')
+      const localResp = await fetch(`${basePath}/version.json`, { cache: 'no-store' })
       if (localResp.ok) {
         const localData = await localResp.json()
         const localVer = String(localData?.version ?? localData?.tag ?? '').trim().replace(/^v/i, '')
@@ -135,7 +136,6 @@ export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo | null> {
             apkUrl: String(localData?.apkUrl ?? ''),
             assetName: String(localData?.assetName ?? 'virastar.apk'),
             checksumsUrl: String(localData?.checksumsUrl ?? ''),
-            notes: '',
           }
         }
       }
