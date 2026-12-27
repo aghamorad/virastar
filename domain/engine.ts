@@ -4,6 +4,7 @@
 // Verified On-Device Offline Models (Gemma 3 1B, Qwen 3 1.7B, Qwen 2.5 1.5B, Qwen 3 4B),
 // and instant deterministic Persian rules fallback.
 
+import { hasPersian } from './persian'
 import { getMode } from './modes'
 import { editOffline, type OfflineResult } from './engines/offline'
 import { editOnline } from './engines/online'
@@ -74,7 +75,8 @@ export interface EngineSettings {
   dictationAutoPolish?: boolean
 }
 
-export const HOSTED_ENDPOINT = 'https://virastar-edit.kharkhan.workers.dev'
+import { HOSTED_ENDPOINT } from './engines/endpoints'
+export { HOSTED_ENDPOINT }
 
 export const DEFAULT_SETTINGS: EngineSettings = {
   engine: 'online',
@@ -238,7 +240,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
 ]
 
 export function modelChoiceFromSettings(s: EngineSettings): string {
-  if (s.localModel && s.localModel in LOCAL_MODELS) return `local-${s.localModel}`
+  if (s.localModel) return Object.hasOwn(LOCAL_MODELS, s.localModel) ? `local-${s.localModel}` : 'rules'
   if (s.engine === 'offline' || s.backend === 'rules') return 'rules'
   if (s.backend === 'byo-cloudflare') return 'byo-cloudflare'
   if (s.backend === 'custom-worker') return 'custom-worker'
@@ -246,11 +248,11 @@ export function modelChoiceFromSettings(s: EngineSettings): string {
   if (s.backend === 'direct-groq') return 'direct-groq'
   if (s.backend === 'local-ollama') return 'local-ollama'
   if (s.backend === 'gemini') return 'online-gemini'
-  return 'online-cloudflare'
+  return !s.backend || s.backend === 'workersai' ? 'online-cloudflare' : 'rules'
 }
 
 export function settingsForModelChoice(id: string, current: EngineSettings): EngineSettings {
-  const option = MODEL_OPTIONS.find((o) => o.id === id) ?? MODEL_OPTIONS[0]
+  const option = MODEL_OPTIONS.find((o) => o.id === id) ?? MODEL_OPTIONS.find((o) => o.kind === 'rules')!
   const base: EngineSettings = {
     ...current,
     engine: 'online',
@@ -259,7 +261,7 @@ export function settingsForModelChoice(id: string, current: EngineSettings): Eng
     return { ...base, engine: 'offline', model: '', backend: 'rules', localModel: '' }
   }
   if (option.kind === 'local') {
-    return { ...base, model: '', backend: 'workersai', localModel: option.localModel }
+    return { ...base, engine: 'offline', model: '', backend: 'rules', localModel: option.localModel }
   }
   const chosenModel =
     option.id === 'byo-cloudflare' || option.id === 'online-cloudflare'
@@ -275,31 +277,25 @@ export interface EditResult {
   notes: string[]
 }
 
-function readServerOverride(): string | null {
-  if (typeof localStorage === 'undefined') return null
-  try {
-    const value = localStorage.getItem('virastar-server')
-    return value && value.trim() ? value.trim() : null
-  } catch {
-    return null
-  }
-}
-
 export async function runEdit(
   input: string,
   modeId: string,
   settings: EngineSettings,
   onPartial?: (fullText: string) => void,
+  signal?: AbortSignal,
 ): Promise<EditResult> {
+  signal?.throwIfAborted()
+  if (!hasPersian(input)) return { output: input, changed: 0, engine: 'offline', notes: ['متن فارسی پیدا نشد؛ تغییری نکرد.'] }
   const mode = getMode(modeId)
   const localId =
-    settings.localModel && settings.localModel in LOCAL_MODELS ? settings.localModel : undefined
-  let lastError: string | null = null
+    settings.localModel && Object.hasOwn(LOCAL_MODELS, settings.localModel) ? settings.localModel : undefined
+  let lastError: string | null = settings.localModel ? 'مدل روی دستگاه آماده نیست' : null
 
   // 1. In-browser offline ONNX model
   if (localId && (isModelReady(localId) || wasModelInstalled(localId))) {
     try {
       const output = await editWithModel(input, mode, localId)
+      signal?.throwIfAborted()
       return {
         output,
         changed: countWordDiffs(input, output),
@@ -310,17 +306,15 @@ export async function runEdit(
         ],
       }
     } catch (err) {
+      signal?.throwIfAborted()
       lastError = err instanceof Error ? err.message : String(err)
     }
   }
 
   // 2. Online / Local-server AI engine
-  const endpoint =
-    settings.backend === 'custom-worker' && settings.endpoint?.trim()
-      ? settings.endpoint.trim()
-      : readServerOverride() ?? HOSTED_ENDPOINT
+  const endpoint = settings.backend === 'custom-worker' ? settings.endpoint || '' : HOSTED_ENDPOINT
 
-  if (settings.engine === 'online') {
+  if (settings.engine === 'online' && !settings.localModel && settings.backend !== 'rules') {
     try {
       const activeModel =
         settings.backend === 'workersai' || settings.backend === 'byo-cloudflare'
@@ -337,9 +331,11 @@ export async function runEdit(
         groqApiKey: settings.groqApiKey,
         customEndpoint: settings.backend === 'local-ollama' ? settings.customEndpoint : undefined,
         customModel: settings.customModel,
-        onPartial,
+        signal,
+        onPartial: onPartial ? text => { if (!signal?.aborted) onPartial(text) } : undefined,
       })
 
+      signal?.throwIfAborted()
       let engineDescription = 'کلودفلر ویراستار (Workers AI)'
       if (settings.backend === 'byo-cloudflare') engineDescription = 'کلید اختصاصی کلودفلر شما'
       else if (settings.backend === 'custom-worker') engineDescription = 'سرور اختصاصی Cloudflare شما'
@@ -358,6 +354,7 @@ export async function runEdit(
         ],
       }
     } catch (err) {
+      signal?.throwIfAborted()
       lastError = err instanceof Error ? err.message : String(err)
     }
   }

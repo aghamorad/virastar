@@ -364,3 +364,15 @@ select.v-field {
     scroll-behavior: auto !important;
   }
 }
+
+/* A compact visual vocabulary still needs fingertip-sized interactive surfaces.
+   Inline diff tokens remain in the line of text, not on a grid of large chips. */
+@media (max-width: 63.99rem) {
+  header :is(a,button,.v-chip), [role="dialog"] :is(button,a), [data-editor] button:not(.v-diff-hunk) {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+  [role="dialog"] { max-block-size: min(65dvh, 38rem); overflow-y: auto; overscroll-behavior: contain; }
+  [data-editor] { overflow-y: auto; }
+  [data-editor] > .grid:has(textarea) { min-height: 16rem; }
+}

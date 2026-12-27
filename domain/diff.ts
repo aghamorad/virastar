@@ -17,7 +17,7 @@ export interface DiffHunk {
   after: string
 }
 
-const TOKEN_RE = /(\s+|[\u0600-\u06FF\u200C]+|[A-Za-z0-9]+|[^\s\u0600-\u06FF\u200CA-Za-z0-9])/gu
+const TOKEN_RE = /(\s+|[\p{L}\p{M}\p{N}\u200C]+|[^\s])/gu
 
 export function tokenizePersian(text: string): string[] {
   if (!text) return []
@@ -27,21 +27,62 @@ export function tokenizePersian(text: string): string[] {
 /**
  * Computes a word-level diff between `before` and `after`.
  * Falls back to a single replace span for very large inputs to keep the UI
- * instantaneously responsive with zero main-thread stalls.
+ * bounded in memory; shared leading and trailing context remains reviewable.
  */
 export function computeWordDiff(before: string, after: string): DiffSpan[] {
   if (before === after) {
     return before ? [{ kind: 'equal', text: before }] : []
   }
+  // Detach common source slices only at known token boundaries. Do not
+  // materialize token arrays, or a chain of tiny strings, for unchanged pages.
+  // Never let suffix matching consume a code unit already matched by prefix:
+  // repeated tokens must keep the original prefix-first tie breaking.
+  // With no whitespace there is no interior space boundary to detach.
+  if (!/\s/.test(before)) return diffMiddle(before, after)
+  const length = Math.min(before.length, after.length)
+  let prefix = 0
+  while (prefix < length && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++
+  let suffix = 0
+  while (suffix < length - prefix &&
+         before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)) suffix++
+  prefix = detachableContext(before, after, prefix, false)
+  suffix = detachableContext(before, after, suffix, true)
+  const spans = diffMiddle(before.slice(prefix, before.length - suffix), after.slice(prefix, after.length - suffix))
+  if (prefix) {
+    const text = before.slice(0, prefix)
+    if (spans[0]?.kind === 'equal') spans[0].text = text + spans[0].text
+    else spans.unshift({kind: 'equal', text})
+  }
+  if (suffix) {
+    const text = before.slice(before.length - suffix)
+    const last = spans[spans.length - 1]
+    if (last?.kind === 'equal') last.text += text
+    else spans.push({kind: 'equal', text})
+  }
+  return spans
+}
+
+// Whitespace transitions are boundaries for every token class, including
+// surrogate pairs, combining marks, numerals and Persian half-spaces.
+function spaceBoundary(text: string, index: number): boolean {
+  return index === 0 || index === text.length || /\s/.test(text[index - 1]) !== /\s/.test(text[index])
+}
+
+// If a common edge ends inside a long run (e.g. a pasted identifier),
+// leave it to the full tokenizer instead of walking the run twice. This
+// lookaround bounds only the shortcut, never the text or the review.
+function detachableContext(before: string, after: string, common: number, atEnd: boolean): number {
+  const minimum = Math.max(0, common - 64)
+  for (let count = common; count > minimum; count--) {
+    if (spaceBoundary(before, atEnd ? before.length - count : count) &&
+        spaceBoundary(after, atEnd ? after.length - count : count)) return count
+  }
+  return 0
+}
+
+function diffMiddle(before: string, after: string): DiffSpan[] {
   const a = tokenizePersian(before)
   const b = tokenizePersian(after)
-
-  if (a.length * b.length > 160_000) {
-    return [
-      ...(before ? [{ kind: 'delete' as const, text: before }] : []),
-      ...(after ? [{ kind: 'insert' as const, text: after }] : []),
-    ]
-  }
 
   // Trim shared prefix and suffix first for speed and clean boundaries.
   let start = 0
@@ -58,13 +99,27 @@ export function computeWordDiff(before: string, after: string): DiffSpan[] {
   const m = midA.length
   const n = midB.length
 
-  const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1))
+  // Bound the *changed middle*, not the whole document. For independent
+  // edits surrounded by thousands of identical words preserve review context.
+  if (!m || !n || m * n > 160_000) {
+    const pieces: DiffSpan[] = [
+      {kind:'equal',text:a.slice(0,start).join('')},
+      {kind:'delete',text:midA.join('')},
+      {kind:'insert',text:midB.join('')},
+      {kind:'equal',text:a.slice(endA).join('')},
+    ]
+    return pieces.filter(p => p.text.length > 0)
+  }
+
+  // One bounded allocation also handles very uneven insert/delete lengths.
+  const stride = n + 1
+  const dp = new Uint32Array((m + 1) * stride)
   for (let i = m - 1; i >= 0; i--) {
     for (let j = n - 1; j >= 0; j--) {
       if (midA[i] === midB[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1
+        dp[i * stride + j] = dp[(i + 1) * stride + j + 1] + 1
       } else {
-        dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1]
+        dp[i * stride + j] = dp[(i + 1) * stride + j] >= dp[i * stride + j + 1] ? dp[(i + 1) * stride + j] : dp[i * stride + j + 1]
       }
     }
   }
@@ -89,7 +144,7 @@ export function computeWordDiff(before: string, after: string): DiffSpan[] {
       push('equal', midA[i])
       i++
       j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+    } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
       push('delete', midA[i])
       i++
     } else {

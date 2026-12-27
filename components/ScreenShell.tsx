@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Star } from './Star'
@@ -14,6 +14,7 @@ import {
   HistoryGlyph,
   SettingsGlyph,
 } from './Glyphs'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { useSettings } from '@/hooks/useSettings'
 import { MODEL_OPTIONS, modelChoiceFromSettings } from '@/domain/engine'
 import { SIDEBAR_COLLAPSED_KEY } from '@/domain/themes'
@@ -43,6 +44,17 @@ export function ScreenShell({ children }: { children: ReactNode }) {
   const [settings] = useSettings()
   const [sidebarHidden, setSidebarHidden] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const menu = useRef<HTMLDivElement>(null)
+  const opener = useRef<HTMLButtonElement>(null)
+  const closeMenu = useCallback(() => setMobileMenuOpen(false), [])
+  useDialogFocus(mobileMenuOpen, menu, opener, closeMenu)
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const mq = window.matchMedia('(min-width: 64rem)')
+    const sync = () => { if (mq.matches) closeMenu() }
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [mobileMenuOpen, closeMenu])
   const currentChoice = modelChoiceFromSettings(settings)
   const option = MODEL_OPTIONS.find((o) => o.id === currentChoice) ?? MODEL_OPTIONS[0]
 
@@ -69,7 +81,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
   return (
     <div className="h-dvh overflow-hidden overscroll-none text-ink lg:h-auto lg:min-h-dvh lg:overflow-visible lg:overscroll-auto">
       {/* Hovering Multi-Sheet Liquid Glass Layout (26px radii, 14px open gap) */}
-      <div className="mx-auto flex h-full w-full max-w-[1400px] flex-col gap-2.5 px-3 pb-[calc(4.9rem+env(safe-area-inset-bottom))] pt-[max(0.6rem,env(safe-area-inset-top))] sm:px-4 lg:h-auto lg:min-h-dvh lg:flex-row lg:items-start lg:gap-[14px] lg:p-4">
+      <div inert={mobileMenuOpen} className="mx-auto flex h-full w-full max-w-[1400px] flex-col gap-2.5 px-3 pb-[calc(4.9rem+env(safe-area-inset-bottom))] pt-[max(0.6rem,env(safe-area-inset-top))] sm:px-4 lg:h-auto lg:min-h-dvh lg:flex-row lg:items-start lg:gap-[14px] lg:p-4">
         {/* Mobile Top Glass Bar */}
         <header className="glass-sheet relative z-30 flex shrink-0 items-center justify-between gap-2 px-3 py-1.5 lg:hidden">
           <Link
@@ -87,11 +99,14 @@ export function ScreenShell({ children }: { children: ReactNode }) {
             <ThemeSwitcher compact />
             <button
               type="button"
+              ref={opener}
+              aria-haspopup="dialog"
+              aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen(true)}
               className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-base font-bold text-ink cursor-pointer"
               aria-label="منو و گزینه‌های بیشتر"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
             </button>
           </div>
         </header>
@@ -212,6 +227,8 @@ export function ScreenShell({ children }: { children: ReactNode }) {
           <div
             className="glass-sheet-strong w-full rounded-b-none rounded-t-3xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
+            ref={menu}
+            aria-modal="true"
             role="dialog"
             aria-label="منوی ویراستار"
           >
@@ -223,7 +240,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-surface text-sm text-ink cursor-pointer"
                 aria-label="بستن منو"
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -251,6 +268,7 @@ export function ScreenShell({ children }: { children: ReactNode }) {
       {/* Mobile Hovering Capsule Dock (4 clean destinations) */}
       <nav
         className="fixed inset-x-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-40 mx-auto max-w-sm lg:hidden"
+        inert={mobileMenuOpen}
         aria-label="ناوبری پایین"
       >
         <div className="glass-dock grid grid-cols-4 gap-1 p-1">

@@ -20,7 +20,11 @@ function load(): HistoryEntry[] {
     const raw = localStorage.getItem(KEY)
     if (!raw) return []
     const list = JSON.parse(raw)
-    return Array.isArray(list) ? (list as HistoryEntry[]) : []
+    if (!Array.isArray(list)) return []
+    return list.filter((e): e is HistoryEntry => e && typeof e.id === 'string' &&
+      typeof e.title === 'string' && typeof e.input === 'string' && typeof e.output === 'string' &&
+      typeof e.modeId === 'string' && Number.isFinite(e.at) &&
+      (e.engine === 'offline' || e.engine === 'online')).slice(0, MAX)
   } catch {
     return []
   }
@@ -29,8 +33,9 @@ function load(): HistoryEntry[] {
 function persist(list: HistoryEntry[]) {
   try {
     localStorage.setItem(KEY, JSON.stringify(list))
+    return true
   } catch {
-    /* storage unavailable */
+    return false
   }
 }
 
@@ -39,43 +44,36 @@ function titleFor(input: string): string {
   return t.length > 32 ? `${t.slice(0, 32)}…` : t || 'متن بی‌عنوان'
 }
 
+// The writing desk only appends on explicit Save. Loading and subscribing to
+// every saved manuscript belongs to the History screen, not to the editor.
+export function appendHistory(e: Omit<HistoryEntry, 'id' | 'at' | 'title'>): HistoryEntry | null {
+  const entry: HistoryEntry = {
+    ...e,
+    id: Math.random().toString(36).slice(2, 10),
+    at: Date.now(),
+    title: titleFor(e.input),
+  }
+  return persist([entry, ...load()].slice(0, MAX)) ? entry : null
+}
+
 export function useHistory() {
   const [entries, setEntries] = useState<HistoryEntry[]>([])
 
   useEffect(() => {
+    const sync = (e: StorageEvent) => { if (!e.key || e.key === KEY) setEntries(load()) }
     setEntries(load())
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
   }, [])
 
-  const add = useCallback(
-    (e: Omit<HistoryEntry, 'id' | 'at' | 'title'>): HistoryEntry => {
-      const entry: HistoryEntry = {
-        ...e,
-        id: Math.random().toString(36).slice(2, 10),
-        at: Date.now(),
-        title: titleFor(e.input),
-      }
-      setEntries((prev) => {
-        const next = [entry, ...prev].slice(0, MAX)
-        persist(next)
-        return next
-      })
-      return entry
-    },
-    [],
-  )
-
   const remove = useCallback((id: string) => {
-    setEntries((prev) => {
-      const next = prev.filter((e) => e.id !== id)
-      persist(next)
-      return next
-    })
+    const next = load().filter((e) => e.id !== id)
+    if (persist(next)) setEntries(next)
   }, [])
 
   const clear = useCallback(() => {
-    setEntries([])
-    persist([])
+    if (persist([])) setEntries([])
   }, [])
 
-  return { entries, add, remove, clear }
+  return { entries, remove, clear }
 }

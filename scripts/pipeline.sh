@@ -18,7 +18,7 @@ echo "== training =="
 bash scripts/train.sh
 
 echo "== fusing adapters into base =="
-VENV=/Users/Morad/.virastar-venv
+VENV=${VIRASTAR_VENV:-"$HOME/.virastar-venv"}
 BASE=mlx-community/gemma-2-2b-it-4bit
 "$VENV/bin/mlx_lm.fuse" --model "$BASE" \
   --adapter-path data/distill/adapters \

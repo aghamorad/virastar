@@ -8,7 +8,7 @@ name: Build Android APK
 
 on:
   release:
-    types: [published]
+    types: [released]  # Stable releases only; never build a source-preview prerelease.
   workflow_dispatch:
 
 permissions:
@@ -16,6 +16,8 @@ permissions:
 
 jobs:
   build:
+    # Deliberate dispatch remains available. A source tag cannot enter release signing.
+    if: github.event_name == 'workflow_dispatch' || (github.event.action == 'released' && github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -36,6 +38,20 @@ jobs:
       - name: Install web dependencies
         run: npm ci
 
+      - name: Verify offline web and Android source boundaries
+        run: |
+          set -eu
+          npm run typecheck
+          npm test
+          python3 tests/test_harness.py
+          python3 tests/mobile/test_native_contracts.py
+          out=$(mktemp -d)
+          trap 'rm -rf -- "$out"' EXIT
+          src=native/android/app/src/main/java/com/aghamorad/virastar
+          javac -d "$out" "$src/MobileReleasePolicy.java" "$src/ReviewedSelection.java" "$src/OfflinePersianNormalizer.java" tests/mobile/MobileFixture.java tests/mobile/OfflineFixture.java
+          java -cp "$out" com.aghamorad.virastar.MobileFixture
+          java -cp "$out" com.aghamorad.virastar.OfflineFixture
+
       - name: Build the web export
         run: npm run build
 
@@ -47,21 +63,57 @@ jobs:
         working-directory: native
         run: npx cap sync android
 
-      - name: Build the debug APK
+      - name: Check packaged web files
+        run: python3 script/check_harness.py --require-native-assets android
+
+      - name: Build CI debug APK (never attached to releases)
+        if: github.event_name != 'release'
         working-directory: native/android
         run: ./gradlew assembleDebug
 
-      - name: Upload APK as workflow artifact
+      - name: Upload CI-only debug artifact
+        if: github.event_name != 'release'
         uses: actions/upload-artifact@v4
         with:
-          name: virastar-apk
+          name: virastar-debug-testing-only
           path: native/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
-      - name: Attach APK and SHA256SUMS.txt to the release
+      - name: Build unsigned release for signing
         if: github.event_name == 'release'
-        run: |
-          cp native/android/app/build/outputs/apk/debug/app-debug.apk /tmp/virastar.apk
-          (cd /tmp && sha256sum virastar.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release upload "${{ github.event.release.tag_name }}" /tmp/virastar.apk /tmp/SHA256SUMS.txt --clobber
+        working-directory: native/android
+        run: ./gradlew assembleRelease
+
+      - name: Verify release identity, sign once, and publish
+        if: github.event_name == 'release'
+        shell: bash
         env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          STORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
           GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$PRERELEASE" == false && "$TAG" == "v$(node -p "require('./package.json').version")" ]]
+          : "${STORE_B64:?Missing release keystore}" "${STORE_PASS:?Missing store password}" "${KEY_ALIAS:?Missing alias}" "${KEY_PASS:?Missing key password}"
+          [[ "$EXPECTED_CERT" =~ ^[[:xdigit:]]{64}$ ]]
+          work=$(mktemp -d "$RUNNER_TEMP/virastar-XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          [[ -x "$tools" ]]
+          PATH="$(dirname "$tools"):$PATH"
+          printf '%s' "$STORE_B64" | base64 --decode > "$work/keystore"
+          apksigner sign --ks "$work/keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$work/virastar.apk" native/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          cert=$(apksigner verify --verbose --print-certs "$work/virastar.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [[ "${cert,,}" == "${EXPECTED_CERT,,}" ]]
+          badging=$(aapt dump badging "$work/virastar.apk")
+          [[ "$badging" == *"package: name='com.aghamorad.virastar'"* && "$badging" == *"versionName='${TAG#v}'"* && "$badging" != *"application-debuggable"* ]]
+          (cd "$work" && sha256sum virastar.apk > SHA256SUMS.txt)
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -Eq '^(virastar[.]apk|SHA256SUMS[.]txt)$' <<<"$assets"; then echo 'Refusing to overwrite an existing release asset'; exit 1; fi
+          gh release upload "$TAG" "$work/virastar.apk" "$work/SHA256SUMS.txt"

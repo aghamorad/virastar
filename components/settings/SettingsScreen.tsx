@@ -502,8 +502,8 @@ export function SettingsScreen() {
                   update({ dictationEngine: e.target.value as EngineSettings['dictationEngine'] })
                 }
               >
-                <option value="auto">خودکار هوشمند (ویسپر ابری / دستگاه)</option>
-                <option value="device">گفتار زندهٔ دستگاه (fa-IR)</option>
+                <option value="auto">خودکار (مطابق موتور نوشتن)</option>
+                <option value="device">گفتار زندهٔ سیستم یا مرورگر (ممکن است آنلاین باشد)</option>
                 <option value="cloudflare-whisper">Cloudflare Whisper Large v3</option>
                 <option value="whisper-offline">ویسپر آفلاین روی مرورگر</option>
               </select>

@@ -117,7 +117,48 @@ public class VirastarKeyboardService extends InputMethodService {
     private boolean busy = false;
     private boolean listening = false;
     private String lastOriginalText = null;
-    private int lastReplacedLength = 0;
+    private String lastReplacement;
+    private ReviewedSelection<InputConnection> lastSource;
+    private long editorEpoch, selectionEpoch;
+    // Selection positions are absolute UTF-16 offsets supplied by the editor. Do not
+    // rewrite by deleting a guessed number of characters around the current cursor.
+    private boolean sensitiveField(){
+        EditorInfo e=getCurrentInputEditorInfo(); if(e==null)return true;
+        int cls=e.inputType & android.text.InputType.TYPE_MASK_CLASS;
+        int v=e.inputType & android.text.InputType.TYPE_MASK_VARIATION;
+        return (cls==android.text.InputType.TYPE_CLASS_TEXT && (v==android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            v==android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || v==android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+            ||(cls==android.text.InputType.TYPE_CLASS_NUMBER && v==android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+            ||(e.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)!=0;
+    }
+    private ReviewedSelection<InputConnection> snapshot(boolean requireSelection){
+        InputConnection ic=getCurrentInputConnection();if(ic==null||sensitiveField())return null;
+        android.view.inputmethod.ExtractedTextRequest request=new android.view.inputmethod.ExtractedTextRequest();
+        request.hintMaxChars=8192;request.hintMaxLines=32;
+        android.view.inputmethod.ExtractedText e=ic.getExtractedText(request,0);
+        if(e==null||e.text==null||e.selectionStart<0||e.selectionEnd<0||e.startOffset<0)return null;
+        int lo=Math.min(e.selectionStart,e.selectionEnd),hi=Math.max(e.selectionStart,e.selectionEnd);
+        if(hi>e.text.length()||hi-lo>8192||requireSelection&&hi==lo)return null;
+        CharSequence selected=ic.getSelectedText(0);
+        String src=selected==null?"":selected.toString();
+        if(!src.contentEquals(e.text.subSequence(lo,hi)))return null;
+        return new ReviewedSelection<>(ic,editorEpoch,e.startOffset+lo,e.startOffset+hi,src,e.text.subSequence(Math.max(0,lo-64),lo).toString(),e.text.subSequence(hi,Math.min(e.text.length(),hi+64)).toString());
+    }
+    private boolean matches(ReviewedSelection<InputConnection> a,ReviewedSelection<InputConnection> b){
+        return a!=null && a.matches(b);
+    }
+    private void resetEditor(){
+        editorEpoch++;selectionEpoch++;busy=false;lastSource=null;lastOriginalText=null;lastReplacement=null;
+        if(undoBtn!=null)undoBtn.setVisibility(View.GONE);
+        stopDictation();
+    }
+    @Override public void onStartInput(EditorInfo info,boolean restarting){super.onStartInput(info,restarting);resetEditor();}
+    @Override public void onFinishInput(){resetEditor();super.onFinishInput();}
+    @Override public void onFinishInputView(boolean finishingInput){resetEditor();super.onFinishInputView(finishingInput);}
+    @Override public void onUpdateSelection(int os,int oe,int ns,int ne,int cs,int ce){
+        super.onUpdateSelection(os,oe,ns,ne,cs,ce);
+        if(os!=ns||oe!=ne)selectionEpoch++;
+    }
 
     private SpeechRecognizer speechRecognizer;
 
@@ -565,24 +606,12 @@ public class VirastarKeyboardService extends InputMethodService {
 
     private void triggerMagicEdit() {
         if (busy) return;
-        InputConnection ic = getCurrentInputConnection();
-        if (ic == null) return;
-
-        CharSequence selected = ic.getSelectedText(0);
-        final boolean usingSelection = selected != null && selected.length() > 0;
-        final String before = !usingSelection && ic.getTextBeforeCursor(2000, 0) != null
-            ? ic.getTextBeforeCursor(2000, 0).toString()
-            : "";
-        final String after = !usingSelection && ic.getTextAfterCursor(500, 0) != null
-            ? ic.getTextAfterCursor(500, 0).toString()
-            : "";
-        final String source = usingSelection ? selected.toString() : (before + after);
-
-        if (source.trim().isEmpty()) {
-            showStatus("ابتدا متنی بنویسید تا ویراستار آن را پیرایش کند.");
-            return;
+        final ReviewedSelection<InputConnection> origin=snapshot(true);
+        if(origin==null||origin.text.trim().isEmpty()){
+            showStatus("در یک کادر متنی عادی، بخش موردنظر را انتخاب کنید.");return;
         }
-
+        final String source=origin.text;
+        final long revision=selectionEpoch;
         final StyleMode mode = currentMode();
         busy = true;
         updateToolbarLabels();
@@ -601,67 +630,63 @@ public class VirastarKeyboardService extends InputMethodService {
             final String finalText = rewritten;
             final boolean aiOk = usedAi;
             mainHandler.post(() -> {
+                if(origin.epoch!=editorEpoch)return;
                 busy = false;
-                InputConnection activeIc = getCurrentInputConnection();
-                if (activeIc != null && finalText != null && !finalText.isEmpty()) {
-                    lastOriginalText = source;
-                    if (usingSelection) {
-                        activeIc.commitText(finalText, 1);
-                    } else {
-                        activeIc.deleteSurroundingText(before.length(), after.length());
-                        activeIc.commitText(finalText, 1);
-                    }
-                    lastReplacedLength = finalText.length();
+                ReviewedSelection<InputConnection> now=snapshot(true);
+                if(selectionEpoch==revision && matches(origin,now) && finalText!=null && !finalText.isEmpty() && !source.equals(finalText) && now.connection.commitText(finalText,1)){
+                    lastSource=origin;lastOriginalText=source;lastReplacement=finalText;
                     if (undoBtn != null) undoBtn.setVisibility(View.VISIBLE);
                     showStatus(aiOk
                         ? "متن با هوش مصنوعی به سبک «" + mode.label + "» ویرایش شد."
                         : "آفلاین: نیم‌فاصله و نشانه‌گذاری متن اصلاح شد.");
-                }
+                } else showStatus("متن تغییر نکرد؛ در صورت نیاز دوباره انتخاب کنید.");
                 updateToolbarLabels();
             });
         });
     }
 
     private void undoLastRewrite() {
-        InputConnection ic = getCurrentInputConnection();
-        if (ic == null || lastOriginalText == null) return;
-        ic.deleteSurroundingText(lastReplacedLength, 0);
-        ic.commitText(lastOriginalText, 1);
-        lastOriginalText = null;
-        lastReplacedLength = 0;
+        ReviewedSelection<InputConnection> now=snapshot(true);
+        if(lastSource==null||now==null||lastSource.epoch!=now.epoch||lastSource.connection!=now.connection||
+            !lastSource.canUndo(now,lastReplacement)){
+            showStatus("برای بازگردانی، همان بخش ویرایش‌شده را انتخاب کنید.");return;
+        }
+        if(!now.connection.commitText(lastOriginalText,1))return;
+        lastOriginalText=null;lastReplacement=null;lastSource=null;
         if (undoBtn != null) undoBtn.setVisibility(View.GONE);
         showStatus("متن اصلی بازگردانده شد.");
     }
 
     private String callVirastarAi(String input, StyleMode mode) throws Exception {
         SharedPreferences prefs = getSharedPreferences(VirastarBridgePlugin.PREFS_NAME, Context.MODE_PRIVATE);
-        String endpoint = prefs.getString("endpoint", DEFAULT_ENDPOINT);
-        if (endpoint == null || endpoint.trim().isEmpty()) endpoint = DEFAULT_ENDPOINT;
-        String backend = prefs.getString("backend", "workersai");
+        String endpoint = prefs.getString("endpoint", "");
+        if(endpoint==null)endpoint="";
+        String backend = prefs.getString("backend", "rules");
         String model = prefs.getString("model", DEFAULT_MODEL);
-        String cfAccountId = prefs.getString("cloudflareAccountId", "");
-        String cfApiToken = prefs.getString("cloudflareApiToken", "");
-        String geminiKey = prefs.getString("geminiApiKey", "");
-
+        String cfAccountId=KeyboardSecrets.get(prefs,"cloudflareAccountId"), cfApiToken=KeyboardSecrets.get(prefs,"cloudflareApiToken");
+        String geminiKey=KeyboardSecrets.get(prefs,"geminiApiKey");
         String systemPrompt = mode.instruction
             + "\nفقط یک نسخهٔ نهایی برگردان؛ هیچ توضیح، مقدمه، گیومه یا مارک‌داون اضافه نکن. اعداد و اسامی را حفظ کن.";
         String userPrompt = "متن زیر را فقط به سبک «" + mode.label + "» بازنویسی کن:\n\n" + input;
 
         // Direct Gemini if configured
         if ("direct-gemini".equals(backend) && geminiKey != null && !geminiKey.trim().isEmpty()) {
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + geminiKey.trim());
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
             JSONObject payload = new JSONObject();
             payload.put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemPrompt))));
             payload.put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", userPrompt)))));
             payload.put("generationConfig", new JSONObject().put("temperature", 0.3).put("maxOutputTokens", 1024));
-            String resp = postJson(url, payload.toString(), null, null);
+            String resp = postJson(url, payload.toString(), "x-goog-api-key", geminiKey.trim());
             JSONObject obj = new JSONObject(resp);
             String out = obj.getJSONArray("candidates").getJSONObject(0)
                 .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
             return cleanModelOutput(out);
         }
 
-        // Default: Cloudflare Worker (with optional BYO Cloudflare token headers)
+        if (!("workersai".equals(backend)||"gemini".equals(backend)||"custom-worker".equals(backend)||"byo-cloudflare".equals(backend)||"direct-groq".equals(backend)))
+            throw new java.io.IOException("No matching online keyboard route");
+        endpoint="custom-worker".equals(backend)?endpoint:DEFAULT_ENDPOINT;
+        // Named public provider, explicit custom worker, or direct BYO provider.
         URL url = new URL(endpoint.trim());
         JSONObject payload = new JSONObject();
         payload.put("backend", "gemini".equals(backend) ? "gemini" : "workersai");
@@ -673,66 +698,56 @@ public class VirastarKeyboardService extends InputMethodService {
         messages.put(new JSONObject().put("role", "user").put("content", userPrompt));
         payload.put("messages", messages);
 
-        String resp = postJson(
-            url,
-            payload.toString(),
-            "byo-cloudflare".equals(backend) ? cfAccountId : null,
-            "byo-cloudflare".equals(backend) ? cfApiToken : null
-        );
+        String h=null,v=null;
+        if("byo-cloudflare".equals(backend)){
+            if(!cfAccountId.matches("[0-9a-fA-F]{32}")||cfApiToken.isEmpty()||model==null||!model.matches("@cf/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+")||model.contains(".."))throw new java.io.IOException("Invalid Cloudflare settings");
+            url=new URL("https://api.cloudflare.com/client/v4/accounts/"+cfAccountId+"/ai/run/"+model);
+            h="Authorization";v="Bearer "+cfApiToken;payload.remove("backend");payload.remove("model");
+        } else if("direct-groq".equals(backend)){
+            String token=KeyboardSecrets.get(prefs,"groqApiKey");if(token.isEmpty())throw new java.io.IOException("Missing Groq key");
+            url=new URL("https://api.groq.com/openai/v1/chat/completions");h="Authorization";v="Bearer "+token;payload.remove("backend");payload.put("model","llama-3.3-70b-versatile");
+        }
+        String resp=postJson(url,payload.toString(),h,v);
+        if("byo-cloudflare".equals(backend))return cleanModelOutput(new JSONObject(resp).getJSONObject("result").getString("response"));
         JSONObject obj = new JSONObject(resp);
         String out = obj.getJSONArray("choices").getJSONObject(0)
             .getJSONObject("message").getString("content");
         return cleanModelOutput(out);
     }
 
-    private String postJson(URL url, String body, String cfAccountId, String cfApiToken) throws Exception {
+    private String postJson(URL url, String body, String header, String value) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        if(!"https".equals(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())throw new java.io.IOException("HTTPS required");
+        conn.setInstanceFollowRedirects(false);
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(25000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        if (cfAccountId != null && !cfAccountId.trim().isEmpty()
-                && cfApiToken != null && !cfApiToken.trim().isEmpty()) {
-            conn.setRequestProperty("X-CF-Account-Id", cfAccountId.trim());
-            conn.setRequestProperty("X-CF-Api-Token", cfApiToken.trim());
-        }
+        if(header!=null&&value!=null)conn.setRequestProperty(header,value);
+        try {
         try (OutputStream os = conn.getOutputStream()) {
             os.write(body.getBytes(StandardCharsets.UTF_8));
         }
         int code = conn.getResponseCode();
-        InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-        StringBuilder sb = new StringBuilder();
-        if (stream != null) {
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line);
-            }
+        if(code<200||code>=300||conn.getContentLengthLong()>1048576)throw new java.io.IOException("Invalid response");
+        try(InputStream in=conn.getInputStream();java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
+            int n;byte[] buf=new byte[8192];while((n=in.read(buf))!=-1){if(out.size()+n>1048576)throw new java.io.IOException("Response too long");out.write(buf,0,n);}
+            return out.toString("UTF-8");
         }
-        if (code < 200 || code >= 300) {
-            throw new RuntimeException("HTTP " + code);
-        }
-        return sb.toString();
+        }finally{conn.disconnect();}
     }
 
     private String cleanModelOutput(String raw) {
         if (raw == null) return "";
-        String t = raw.replaceAll("(?s)<think>.*?</think>", "").trim();
-        t = t.replaceAll("^[«\"“']+|[»\"”']+$", "").trim();
-        return t;
+        String t=raw.replaceAll("(?s)<think>.*?</think>","");
+        if(t.trim().isEmpty())return "";
+        // Preserve the author’s quotation marks.
+        return t.length()<=32768?t:"";
     }
 
     private String offlinePolish(String input) {
-        String text = input.replace('ي', 'ی').replace('ك', 'ک').replace("ۀ", "ه‌ی");
-        text = text.replaceAll("\\bمی ", "می\u200C");
-        text = text.replaceAll("\\bنمی ", "نمی\u200C");
-        text = text.replaceAll(" ها\\b", "\u200Cها");
-        text = text.replaceAll(" های\\b", "\u200Cهای");
-        text = text.replaceAll(" تر\\b", "\u200Cتر");
-        text = text.replaceAll(" ترین\\b", "\u200Cترین");
-        text = text.replaceAll(" +([،؛:!؟\\.])", "$1");
-        text = text.replaceAll("([،؛:!؟])([^ \\n])", "$1 $2");
-        return text.trim();
+        return OfflinePersianNormalizer.normalize(input);
     }
 
     // =========================================================================
@@ -754,10 +769,15 @@ public class VirastarKeyboardService extends InputMethodService {
             return;
         }
 
+        final ReviewedSelection<InputConnection> origin=snapshot(false);
+        if(origin==null){showStatus("گفتار در این کادر متن در دسترس نیست.");return;}
+        final long revision=selectionEpoch;
         mainHandler.post(() -> {
+            if(!matches(origin,snapshot(false))||revision!=selectionEpoch)return;
             stopDictation();
             try {
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                final SpeechRecognizer session=speechRecognizer;
                 speechRecognizer.setRecognitionListener(new RecognitionListener() {
                     @Override public void onReadyForSpeech(Bundle params) {
                         showStatus("در حال گوش دادن به فارسی… صحبت کنید.");
@@ -768,15 +788,17 @@ public class VirastarKeyboardService extends InputMethodService {
                     @Override public void onEndOfSpeech() {}
 
                     @Override public void onError(int error) {
+                        if(speechRecognizer!=session)return;
                         listening = false;
                         updateToolbarLabels();
                         showStatus("صدایی تشخیص داده نشد؛ دوباره بزنید.");
                     }
 
                     @Override public void onResults(Bundle results) {
+                        if(speechRecognizer!=session)return;
                         listening = false;
                         List<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                        if (matches != null && !matches.isEmpty()) {
+                        if (matches != null && !matches.isEmpty() && revision==selectionEpoch && matches(origin,snapshot(false))) {
                             String spoken = offlinePolish(matches.get(0));
                             commit(spoken + " ");
                             showStatus("گفتار درج شد.");

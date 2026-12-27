@@ -4,6 +4,7 @@
 // (Android) or App Group UserDefaults (iOS), and exposes 1-tap keyboard setup actions.
 
 import type { EngineSettings } from '@/domain/engine'
+import { HOSTED_ENDPOINT, workerURL } from '@/domain/engines/endpoints'
 
 interface VirastarBridgePlugin {
   syncSettings?: (payload: Record<string, string>) => Promise<void>
@@ -30,20 +31,38 @@ export function getCapacitorPlatform(): 'ios' | 'android' | 'web' {
   return 'web'
 }
 
+// Send only the active writer's credentials to the keyboard. Empty values
+// remove keys copied for a previous choice. The keyboard cannot run web ONNX.
+function keyboardRoute(s: EngineSettings): Record<string, string> {
+  const clean = { endpoint: '', backend: 'rules', model: '', cloudflareAccountId: '',
+    cloudflareApiToken: '', geminiApiKey: '', groqApiKey: '' }
+  if (s.engine !== 'online' || s.localModel) return clean
+  if (s.backend === 'custom-worker') {
+    try {
+      const endpoint = workerURL(s.endpoint, s.backend)
+      return endpoint.startsWith('https://') ? { ...clean, backend: s.backend, endpoint, model: s.model } : clean
+    } catch { return clean }
+  }
+  if (s.backend === 'workersai' || s.backend === 'gemini')
+    return { ...clean, backend: s.backend, endpoint: HOSTED_ENDPOINT, model: s.backend === 'gemini' ? s.model : s.cloudflareModel || s.model }
+  if (s.backend === 'byo-cloudflare' && s.cloudflareAccountId?.trim() && s.cloudflareApiToken?.trim())
+    return { ...clean, backend: s.backend, model: s.cloudflareModel || s.model,
+      cloudflareAccountId: s.cloudflareAccountId.trim(), cloudflareApiToken: s.cloudflareApiToken.trim() }
+  if (s.backend === 'direct-gemini' && s.geminiApiKey?.trim())
+    return { ...clean, backend: s.backend, model: s.model, geminiApiKey: s.geminiApiKey.trim() }
+  if (s.backend === 'direct-groq' && s.groqApiKey?.trim())
+    return { ...clean, backend: s.backend, model: s.model, groqApiKey: s.groqApiKey.trim() }
+  return clean
+}
+
 export function syncSettingsToNativeKeyboard(settings: EngineSettings, activeMode?: string): void {
   const bridge = getNativeBridge()
   if (!bridge?.syncSettings) return
   void bridge
     .syncSettings({
-      endpoint: settings.endpoint || 'https://virastar-edit.kharkhan.workers.dev',
-      backend: settings.backend || 'workersai',
-      model: settings.cloudflareModel || settings.model || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-      cloudflareAccountId: settings.cloudflareAccountId || '',
-      cloudflareApiToken: settings.cloudflareApiToken || '',
-      geminiApiKey: settings.geminiApiKey || '',
-      groqApiKey: settings.groqApiKey || '',
-      activeMode: activeMode || 'tashih',
-      dictationEngine: settings.dictationEngine || 'whisper-cloud',
+      ...keyboardRoute(settings),
+      ...(activeMode ? { activeMode } : {}),
+      dictationEngine: settings.dictationEngine ?? 'device',
       dictationLanguage: settings.dictationLanguage || 'fa-IR',
     })
     .catch(() => {})

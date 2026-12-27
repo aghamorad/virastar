@@ -5,8 +5,8 @@
 
 export const ZWNJ = '‌'
 
-const PERSIAN_WORD = /[؀-ۿ‌]/
-const PERSIAN_WORD_RE = /[؀-ۿ‌]/g
+const PERSIAN_WORD = /(?=\p{Script=Arabic})\p{L}/u
+const PERSIAN_WORD_RE = /(?=\p{Script=Arabic})\p{L}/gu
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -15,14 +15,12 @@ function escapeRegExp(s: string): string {
 /** Arabic runes that Persians type by accident on a standard Arabic layout. */
 export function normalizeChars(text: string): string {
   return text
-    .replace(/[أإ]/g, 'ا')
     .replace(/ي/g, 'ی')
     .replace(/ك/g, 'ک')
     .replace(/ة/g, 'ه')
-    .replace(/[ً-ْٰ]/g, '') // tashkeel / superscript alef
     .replace(/[٠-٩]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0x0660 + 0x06f0))
     .replace(/ـ/g, '') // tatweel / kashida — "fake" justification marks
-    .replace(/[​‎‏]/g, '') // ZWSP / LRM / RLM, invisible but messy
+    .replace(/​/g, '') // ZWSP; preserve deliberate bidi marks
 }
 
 /** Present-tense stems of the everyday verbs. ZWNJ joins are only ever applied
@@ -37,7 +35,10 @@ const MI_ENDINGS = ['م', 'ی', 'د', 'یم', 'ید', 'ند']
 const MI_FORMS = MI_STEMS.flatMap((s) => MI_ENDINGS.map((e) => s + e)).sort(
   (a, b) => b.length - a.length,
 )
-const MI_RE = new RegExp(`(می|نمی)( ?)(${MI_FORMS.join('|')})(?![\\p{L}\\u200c])`, 'gu')
+// Only unambiguous verb forms. A suffix of a noun (تمامی مردم) is not می.
+const PAST_STEMS = ['رفت','آمد','کرد','گفت','نوشت','خواند','خواست','دید','دانست','خورد','شد','گرفت','داشت','شنید','پرسید','داد','توانست','ساخت','خرید','رسید','نشست','خوابید','ماند','گذاشت']
+MI_FORMS.push(...PAST_STEMS.flatMap(s => ['', ...MI_ENDINGS].filter(e => e !== 'د').map(e => s+e)))
+const MI_RE = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}\\u200c])(می|نمی)( *)(${MI_FORMS.join('|')})(?![\\p{L}\\p{M}\\p{N}\\u200c])`, 'gu')
 
 /**
  * Typographic cleanup a Persian editor should always do: ellipses, collapsing
@@ -51,8 +52,8 @@ export function fixPunctuation(text: string): string {
   out = out.replace(/[؟]{2,}/g, '؟')
   out = out.replace(/!{2,}/g, '!')
   out = out.replace(/[،]{2,}/g, '،')
-  out = out.replace(/([؀-ۿ])\s*\?/g, '$1؟')
-  out = out.replace(/([؀-ۿ])\s*;/g, '$1؛')
+  out = out.replace(/([؀-ۿ])[ \t]*\?/g, '$1؟')
+  out = out.replace(/([؀-ۿ])[ \t]*;/g, '$1؛')
   out = out.replace(/([؀-ۿ]),/g, '$1،')
   out = out.replace(/"([^"\n]*[؀-ۿ][^"\n]*)"/g, '«$1»')
   out = out.replace(/'([^'\n]*[؀-ۿ][^'\n]*)'/g, '«$1»')
@@ -85,11 +86,6 @@ export function fixZWNJ(text: string): string {
 
   // Every known inflection, joined whether typed with a space or glued.
   out = out.replace(MI_RE, (_m, pre, _sp, form) => pre + ZWNJ + form)
-
-  // Generic space join for می/نمی + any other verb ("می رفت" → "می‌رفت").
-  // و/که guard keeps the noun می (wine) from joining its conjunction or the
-  // relative pronoun: "می که نوشیدم" must stay two words.
-  out = out.replace(/(می|نمی)( +)(?![وکه])(?=\p{L})/gu, '$1' + ZWNJ)
 
   // Plural ها/های and comparative تر/ترین attach to the noun with a نیم‌فاصله.
   out = out.replace(
@@ -183,7 +179,6 @@ export const COLLOQUIAL_TO_STANDARD: Record<string, string> = {
   'میاد': 'میآید',
   'میام': 'میآیم',
   'میای': 'میآیی',
-  'میان': 'میآیند',
   'برام': 'برایم',
   'براش': 'برای او',
   'واسم': 'برایم',
@@ -213,7 +208,6 @@ export const COLLOQUIAL_TO_STANDARD: Record<string, string> = {
   'بخواد': 'بخواهد',
   'بخوایم': 'بخواهیم',
   'بخواین': 'بخواهید',
-  'بخوان': 'بخواهند',
   'باشه': 'باشد',
   'بشه': 'بشود',
   'بشی': 'بشوی',
@@ -243,7 +237,6 @@ export const COLLOQUIAL_TO_STANDARD: Record<string, string> = {
   'بیای': 'بیایی',
   'بیام': 'بیایم',
   'بیاد': 'بیاید',
-  'بیان': 'بیایند',
   'بیار': 'بیاور',
   'بیارین': 'بیاورید',
   'بخون': 'بخوان',
@@ -367,7 +360,6 @@ export const TO_ADMIN: Record<string, string> = {
   'استادت': 'استاد محترم',
   'خواهش میکنم': 'استدعا دارم',
   'واقعا': 'واقعاً',
-  'تماس بگیر': 'مراجعه بفرمایید',
   'بیا': 'مراجعه بفرمایید',
 }
 
@@ -481,7 +473,6 @@ export const TO_LITERARY: Record<string, string> = {
   'بعد': 'پس از آن',
   'حالا': 'اکنون',
   'الان': 'اکنون',
-  'کمکم': 'کم‌کم',
   'ممنون': 'سپاسگزارم',
   'ممنونم': 'سپاسگزارم',
   'لطفا': 'لطفاً',
@@ -519,7 +510,6 @@ export const TO_TAAROF: Record<string, string> = {
   'بده': 'مرحمت فرمایید',
   'بفرست': 'لطفاً بفرستید',
   'بیا': 'تشریف بیاورید',
-  'برو': 'مرحمت فرمایید',
   'کمکم کن': 'ممنون می‌شوم کمکم کنید',
   'بعدا': 'بعداً',
   'خودت': 'خودتان',
@@ -579,7 +569,7 @@ export function replaceWords(text: string, dict: Record<string, string>): { text
 }
 
 export function countPersianWords(text: string): number {
-  const m = text.match(/[؀-ۿ][؀-ۿ‌]*/g)
+  const m = text.match(/(?=\p{Script=Arabic})\p{L}(?:(?=\p{Script=Arabic})\p{L}|\p{M}|\u200c)*/gu)
   return m ? m.length : 0
 }
 

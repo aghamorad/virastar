@@ -1,0 +1,12 @@
+# License scope and third-party notices
+
+[LICENSE](LICENSE) covers only Morad Moazami’s original Virastar code. Third-party code, fonts, platform scaffolding and tools keep their own terms. That license does not grant rights to the Virastar or Benign Monster names, logos, original artwork, screenshots, model weights, training texts, or third-party services. No model weights, training dataset or user documents are distributed here.
+
+| Material in this source tree | Attribution and terms |
+| --- | --- |
+| Five unmodified Vazirmatn 33.003 TTFs in `native/macos/VirastarMac/Sources/VirastarMac/Resources/Fonts/` | Copyright 2015 The Vazirmatn Project Authors. See the [original OFL 1.1](licenses/Vazirmatn-OFL.txt), [authors](licenses/Vazirmatn-AUTHORS.txt), and [pinned upstream](https://github.com/rastikerdar/vazirmatn/tree/v33.003). The fonts retain their embedded names, credits and license text. |
+| Latin glyphs in the full Vazirmatn font; early DejaVu lineage | The embedded font metadata identifies Roboto Variable v3.004. Original [Roboto license](licenses/Roboto-3.004-LICENSE.txt) and [authors](licenses/Roboto-3.004-AUTHORS.txt) come from [v3.004](https://github.com/googlefonts/roboto-3-classic/tree/3852c00a1d483bf044d62d0c885daf57355027a6). The upstream font identifies DejaVu 2.35 as its initial source; its [historical terms](licenses/DejaVu-2.35.txt) are included for reference. |
+| `native/android/gradle/wrapper/gradle-wrapper.jar`, `gradlew`, `gradlew.bat` | Gradle and the original authors, Apache License 2.0. The scripts retain attribution. The [included license](licenses/Gradle-wrapper-Apache-2.0.txt) is copied unchanged from `META-INF/LICENSE` in the wrapper JAR. Its SHA-256 matches the [official Gradle 8.14.3 wrapper checksum](https://services.gradle.org/distributions/gradle-8.14.3-wrapper.jar.sha256). |
+| Capacitor platform templates in `native/ios` and `native/android`, including retained template images and generated project scaffolding | Copyright 2017-present Drifty Co. See the [original MIT license](licenses/Capacitor-MIT.txt) and [Capacitor](https://github.com/ionic-team/capacitor). Original notices in project files remain in effect. |
+
+Dependencies resolved by npm, Swift Package Manager and Gradle remain governed by their own notices and licenses. A source snapshot is not the assembled product: when redistributing a built app or dependency bundle, also retain the notices applicable to the components it actually contains. No rights to unrelated artwork or marks are implied.

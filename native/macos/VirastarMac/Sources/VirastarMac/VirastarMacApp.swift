@@ -9,6 +9,27 @@ extension Notification.Name {
 }
 
 @main
+enum VirastarEntry {
+    @MainActor static func main() {
+        // Packaging proof: execute the shipped binary, resolve resources in
+        // the shipped bundle, exercise the offline editor, and exit before it
+        // instantiates any AppKit services, settings, keychain or clipboard.
+        if CommandLine.arguments.dropFirst().first == "--verify-package" {
+            let modes = WritingMode.loadBundled(), models = LocalPersianModel.loadBundled()
+            let resources = Bundle.module
+            let insideApp = resources.bundleURL.standardizedFileURL.path.hasPrefix(Bundle.main.bundleURL.standardizedFileURL.path + "/Contents/Resources/")
+            guard insideApp, modes.count == 13, models.count == 5,
+                  resources.url(forResource: "benign-monster-octopus", withExtension: "png") != nil,
+                  resources.url(forResource: "Fonts/Vazirmatn-Regular", withExtension: "ttf") != nil,
+                  Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == SelfUpdater.currentVersion,
+                  PersianNormalizer.normalize("می کنم") == "می‌کنم" else { exit(1) }
+            print("Virastar \(SelfUpdater.currentVersion): packaged resources, 13 modes, 5 catalog entries, offline Persian OK")
+            return
+        }
+        VirastarMacApp.main()
+    }
+}
+
 struct VirastarMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var history = HistoryStore()
@@ -18,15 +39,15 @@ struct VirastarMacApp: App {
     @AppStorage("virastar.uiScale") private var uiScale: Double = 1.0
 
     var body: some Scene {
-        WindowGroup("ویراستار") {
+        Window("ویراستار", id: "editor") {
             ContentView()
                 .environmentObject(history)
                 .environmentObject(prefs)
                 .environmentObject(stash)
                 .environmentObject(updater)
                 .background(TransparentWindowAccessor())
-                .task {
-                    await updater.checkQuietly()
+                .overlay(alignment: .top) {
+                    WindowDragHandle().frame(width: 320, height: 14)
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -149,12 +170,24 @@ struct TransparentWindowAccessor: NSViewRepresentable {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.styleMask.insert(.fullSizeContentView)
-            window.isMovableByWindowBackground = true
+            window.isMovableByWindowBackground = false
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Keep background drag hit testing out of the editor tree. The existing top
+/// sheet margin carries a narrow explicit AppKit drag target; controls and text
+/// below it retain their normal selection/interaction.
+struct WindowDragHandle: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ nsView: DragView, context: Context) {}
 }
 
 struct MenuBarQuickView: View {
@@ -163,7 +196,9 @@ struct MenuBarQuickView: View {
     @EnvironmentObject private var stash: ClipboardStashStore
     @State private var text = ""
     @State private var result = ""
-    @State private var busy = false
+    @State private var cloudConfirm = false
+    @StateObject private var job = RewriteJob()
+    @AppStorage("virastar.offlineOnly") private var offlineOnly = false
     private let defaultMode = WritingMode.loadBundled().first!
 
     var body: some View {
@@ -184,32 +219,21 @@ struct MenuBarQuickView: View {
                 .frame(height: 84)
 
             HStack {
-                Button(busy ? "در حال ویرایش…" : "اصلاح و کپی") {
-                    Task {
-                        busy = true
-                        let r = await VirastarClient.rewrite(
-                            text: text,
-                            mode: defaultMode,
-                            offlineOnly: false,
-                            extraInstruction: prefs.constraintSuffix(),
-                            config: prefs.data
-                        )
-                        result = r.text
-                        history.save(mode: defaultMode, input: text, output: r.text, isOnline: r.isOnline)
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(result, forType: .string)
-                        busy = false
-                    }
+                Button(job.busy ? "لغو درخواست" : "اصلاح و کپی") {
+                    if job.busy { job.cancel(); return }
+                    if prefs.data.backend.sendsOffDevice && !offlineOnly { cloudConfirm = true }
+                    else { startRewrite() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!job.busy && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Spacer()
 
                 if !result.isEmpty {
-                    Text("کپی شد")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
+                    Button("کپی نتیجه") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(result, forType: .string)
+                    }.buttonStyle(.borderless)
                 }
 
                 Button("ذخیره در کلیپ‌بورد") {
@@ -253,6 +277,7 @@ struct MenuBarQuickView: View {
                 }
             }
 
+            if let warning = stash.warning ?? prefs.persistenceWarning { Text(warning).font(.caption) }
             Text("میانبر سراسری: ⌃⌥V")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -260,10 +285,30 @@ struct MenuBarQuickView: View {
         .padding(14)
         .frame(width: 300)
         .environment(\.layoutDirection, .rightToLeft)
-        .onAppear {
-            if text.isEmpty, let clip = NSPasteboard.general.string(forType: .string), clip.count < 800 {
-                text = clip
-            }
+        .alert("متن به سرویس آنلاین فرستاده شود؟", isPresented: $cloudConfirm) {
+            Button("لغو", role: .cancel) {}
+            Button("ارسال متن") { startRewrite() }
+        } message: { Text("سرویس: " + prefs.data.backend.shortLabel) }
+        .onChange(of: text) { _,_ in job.cancel(); result = "" }
+        .onChange(of: prefs.data) { _,_ in job.cancel(); result = "" }
+        .onDisappear { job.cancel() }
+    }
+    private func startRewrite() {
+        let source = text, config = prefs.data, clipboardGeneration = NSPasteboard.general.changeCount
+        job.start { id in
+            let r = await VirastarClient.rewrite(
+                text: source,
+                mode: defaultMode,
+                offlineOnly: offlineOnly,
+                extraInstruction: prefs.constraintSuffix(),
+                config: config
+            )
+            guard job.accepts(id, source: source, currentText: text), config == prefs.data else { return }
+            result = r.text
+            guard NSPasteboard.general.changeCount == clipboardGeneration else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(result, forType: .string)
         }
     }
+
 }

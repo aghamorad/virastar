@@ -18,7 +18,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-VENV=/Users/Morad/.virastar-venv
+VENV=${VIRASTAR_VENV:-"$HOME/.virastar-venv"}
 ADAPTER="${1:?adapter dir required}"
 LABEL="${2:?label required}"
 DATASET="${3:-/private/tmp/virastar-v4-diagnostic.jsonl}"

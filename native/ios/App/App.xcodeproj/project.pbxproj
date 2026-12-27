@@ -18,7 +18,11 @@
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		AA0000000000000000000101 /* VirastarSpeechPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000102 /* VirastarSpeechPlugin.swift */; };
 		AA0000000000000000000103 /* VirastarBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000104 /* VirastarBridgePlugin.swift */; };
+		AA0000000000000000000105 /* KeyboardSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000107 /* KeyboardSecrets.swift */; };
+		AA0000000000000000000106 /* KeyboardSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000107 /* KeyboardSecrets.swift */; };
 		BB0000000000000000000201 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000202 /* KeyboardViewController.swift */; };
+		AA0000000000000000000108 /* ReviewedSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000109 /* ReviewedSelection.swift */; };
+		AA0000000000000000000110 /* OfflinePersianNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000111 /* OfflinePersianNormalizer.swift */; };
 		BB0000000000000000000203 /* VirastarKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000204 /* VirastarKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		CC0000000000000000000301 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000302 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
@@ -61,7 +65,10 @@
 		9582B6822FE993A50072D4E8 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		AA0000000000000000000102 /* VirastarSpeechPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirastarSpeechPlugin.swift; sourceTree = "<group>"; };
 		AA0000000000000000000104 /* VirastarBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirastarBridgePlugin.swift; sourceTree = "<group>"; };
+		AA0000000000000000000107 /* KeyboardSecrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSecrets.swift; sourceTree = "<group>"; };
 		BB0000000000000000000202 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
+		AA0000000000000000000109 /* ReviewedSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewedSelection.swift; sourceTree = "<group>"; };
+		AA0000000000000000000111 /* OfflinePersianNormalizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflinePersianNormalizer.swift; sourceTree = "<group>"; };
 		BB0000000000000000000204 /* VirastarKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VirastarKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000207 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
@@ -111,6 +118,7 @@
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				AA0000000000000000000102 /* VirastarSpeechPlugin.swift */,
 				AA0000000000000000000104 /* VirastarBridgePlugin.swift */,
+				AA0000000000000000000107 /* KeyboardSecrets.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -128,6 +136,8 @@
 			isa = PBXGroup;
 			children = (
 				BB0000000000000000000202 /* KeyboardViewController.swift */,
+				AA0000000000000000000109 /* ReviewedSelection.swift */,
+				AA0000000000000000000111 /* OfflinePersianNormalizer.swift */,
 				BB0000000000000000000207 /* Info.plist */,
 			);
 			path = VirastarKeyboard;
@@ -250,6 +260,7 @@
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				AA0000000000000000000101 /* VirastarSpeechPlugin.swift in Sources */,
 				AA0000000000000000000103 /* VirastarBridgePlugin.swift in Sources */,
+				AA0000000000000000000105 /* KeyboardSecrets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -258,6 +269,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB0000000000000000000201 /* KeyboardViewController.swift in Sources */,
+				AA0000000000000000000108 /* ReviewedSelection.swift in Sources */,
+				AA0000000000000000000110 /* OfflinePersianNormalizer.swift in Sources */,
+				AA0000000000000000000106 /* KeyboardSecrets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -406,15 +420,16 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.1;
+				MARKETING_VERSION = 2.0.3;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aghamorad.virastar;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -428,14 +443,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.1;
+				MARKETING_VERSION = 2.0.3;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aghamorad.virastar;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -450,7 +466,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VirastarKeyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -459,7 +475,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.1;
+				MARKETING_VERSION = 2.0.3;
+				CODE_SIGN_ENTITLEMENTS = VirastarKeyboard/VirastarKeyboard.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aghamorad.virastar.keyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -474,7 +491,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VirastarKeyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -483,7 +500,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.1;
+				MARKETING_VERSION = 2.0.3;
+				CODE_SIGN_ENTITLEMENTS = VirastarKeyboard/VirastarKeyboard.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aghamorad.virastar.keyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

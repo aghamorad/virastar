@@ -1,11 +1,12 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MODES, QUICK_MODE_IDS, getMode } from '@/domain/modes'
 import { runEdit, type EditResult } from '@/domain/engine'
 import { applyHunkChoices, buildDiffHunks, countChanges } from '@/domain/diff'
+import { useDialogFocus } from '@/hooks/useDialogFocus'
 import { useSettings } from '@/hooks/useSettings'
-import { useHistory } from '@/hooks/useHistory'
+import { appendHistory } from '@/hooks/useHistory'
 import { useClipboardStash } from '@/hooks/useClipboardStash'
 import { useDictation } from '@/hooks/useDictation'
 import { useActiveTheme } from '@/hooks/useActiveTheme'
@@ -94,21 +95,27 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   const [saved, setSaved] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
   const [comparing, setComparing] = useState(false)
-  const [compareResults, setCompareResults] = useState<Array<{ modeId: string; label: string; text: string }>>([])
+  const [compareResults, setCompareResults] = useState<Array<{ modeId: string; label: string; edited: EditResult; source: string }>>([])
 
   const activeTheme = useActiveTheme()
   const [settings] = useSettings()
-  const { add } = useHistory()
   const stash = useClipboardStash()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
+  const styleBox = useRef<HTMLDivElement>(null)
+  const styleTrigger = useRef<HTMLButtonElement>(null)
+  const closeStyles = useCallback(() => setShowAllModes(false), [])
+  useDialogFocus(showAllModes, styleBox, styleTrigger, closeStyles)
   const anchorRef = useRef<{ before: string; after: string } | null>(null)
+  const editRun = useRef<AbortController | null>(null)
+  const compareRun = useRef<AbortController | null>(null)
+  const draftRevision = useRef(0)
   const latestInputRef = useRef(input)
   latestInputRef.current = input
 
   const dictation = useDictation(settings)
   const mode = getMode(modeId)
-  const words = countWords(input)
+  const words = useMemo(() => countWords(input), [input])
 
   const isQuickMode = (QUICK_MODE_IDS as readonly string[]).includes(modeId)
   const quickModes = useMemo(
@@ -137,11 +144,9 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   }, [])
 
   function updatePrefs(patch: Partial<WritingPreferences>) {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch }
-      saveWritingPreferences(next)
-      return next
-    })
+    const next = { ...prefs, ...patch }
+    setPrefs(next)
+    saveWritingPreferences(next)
   }
 
   useEffect(() => {
@@ -183,12 +188,13 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   // Keyboard shortcuts: Cmd/Ctrl+Enter to edit, Cmd/Ctrl+Shift+C to copy
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role=dialog]')) return
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
         void handleEdit()
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'c' || e.key === 'C')) {
-        if (finalOutput) {
+        if (result && !busy && finalOutput) {
           e.preventDefault()
           void handleCopy()
         }
@@ -198,7 +204,49 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  function invalidateWork() {
+    editRun.current?.abort()
+    compareRun.current?.abort()
+    editRun.current = compareRun.current = null
+    setBusy(false)
+    setComparing(false)
+    setResult(null)
+    setLiveOutput('')
+    setCompareResults([])
+    setRejectedIds(new Set())
+    setEditError(null)
+    setSaved(false)
+    setCopied(false)
+  }
+  function changeDraft(next: string, fromDictation = false) {
+    if (!fromDictation) {
+      anchorRef.current = null
+      dictation.cancel()
+    }
+    draftRevision.current++
+    latestInputRef.current = next
+    invalidateWork()
+    setInput(next)
+  }
+  useEffect(() => {
+    invalidateWork()
+    anchorRef.current = null
+    dictation.cancel()
+    return () => {
+      editRun.current?.abort()
+      compareRun.current?.abort()
+      draftRevision.current++
+    }
+    // A changed route or writing constraint starts a new edit context.
+  }, [settings, prefs])
+
   function selectMode(nextId: string) {
+    if (!MODES.some(m => m.id === nextId)) return
+    if (nextId !== modeId) {
+      invalidateWork()
+      anchorRef.current = null
+      dictation.cancel()
+    }
     setModeId(nextId)
     setShowAllModes(false)
     syncSettingsToNativeKeyboard(settings, nextId)
@@ -208,13 +256,13 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     playTactileSound(activeTheme, text === '\u200c' ? 'special' : 'tap')
     const el = inputRef.current
     if (!el) {
-      setInput((prev) => prev + text)
+      changeDraft(latestInputRef.current + text)
       return
     }
     const start = el.selectionStart
     const end = el.selectionEnd
     const next = el.value.substring(0, start) + text + el.value.substring(end)
-    setInput(next)
+    changeDraft(next)
     requestAnimationFrame(() => {
       el.focus()
       const pos = start + text.length
@@ -223,9 +271,13 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   }
 
   async function handleEdit(overrideModeId?: string, overrideText?: string) {
-    const text = (overrideText ?? latestInputRef.current).trim()
+    const text = overrideText ?? latestInputRef.current
     const targetMode = overrideModeId ?? modeId
-    if (!text || busy) return
+    if (!text.trim() || editRun.current || compareRun.current) return
+    const run = new AbortController()
+    editRun.current = run
+    setResult(null)
+    setCompareResults([])
     playTactileSound(activeTheme, 'action')
     setBusy(true)
     setEditError(null)
@@ -238,16 +290,19 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     try {
       // runEdit automatically applies length, intensity & glossary preferences
       const res = await runEdit(text, targetMode, settings, (fullText) => {
-        setLiveOutput(fullText)
-      })
+        if (!run.signal.aborted) setLiveOutput(fullText)
+      }, run.signal)
+      if (run.signal.aborted) return
       setResult(res)
       setOutputView('diff')
       setMobilePane('output')
       playTactileSound(activeTheme, 'special')
     } catch (err) {
+      if (run.signal.aborted) return
+      setLiveOutput('')
       setEditError(err instanceof Error ? err.message : 'در ویرایش متن خطایی پیش آمد.')
     } finally {
-      setBusy(false)
+      if (editRun.current === run) { editRun.current = null; setBusy(false) }
     }
   }
 
@@ -262,9 +317,10 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   }
 
   function handleApplyToDraft() {
-    if (!finalOutput) return
+    if (!result || !finalOutput || latestInputRef.current !== sourceSnapshot) return
     playTactileSound(activeTheme, 'special')
-    setInput(finalOutput)
+    changeDraft(finalOutput)
+    setMobilePane('draft')
     setResult(null)
     setLiveOutput('')
     setSourceSnapshot('')
@@ -273,7 +329,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
 
   function handleClear() {
     playTactileSound(activeTheme, 'tap')
-    setInput('')
+    changeDraft('')
     setResult(null)
     setLiveOutput('')
     setSourceSnapshot('')
@@ -283,8 +339,11 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   }
 
   async function handleCompareTones() {
-    const text = latestInputRef.current.trim()
-    if (!text || comparing || busy) return
+    const text = latestInputRef.current
+    if (!text.trim() || compareRun.current || editRun.current) return
+    const run = new AbortController()
+    compareRun.current = run
+    setCompareResults([])
     playTactileSound(activeTheme, 'action')
     setComparing(true)
     setEditError(null)
@@ -293,23 +352,26 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
       const settled = await Promise.all(
         targets.map(async (id) => {
           const m = getMode(id)
-          const r = await runEdit(text, id, settings)
-          return { modeId: id, label: m.label, text: r.output }
+          const r = await runEdit(text, id, settings, undefined, run.signal)
+          return { modeId: id, label: m.label, edited: r, source: text }
         }),
       )
+      if (run.signal.aborted) return
       setCompareResults(settled)
       playTactileSound(activeTheme, 'special')
     } catch (err) {
+      if (run.signal.aborted) return
       setEditError(err instanceof Error ? err.message : 'مقایسهٔ لحن‌ها انجام نشد.')
     } finally {
-      setComparing(false)
+      if (compareRun.current === run) { compareRun.current = null; setComparing(false) }
     }
   }
 
   async function handlePaste() {
+    const revision = draftRevision.current
     try {
       const text = await navigator.clipboard.readText()
-      if (text) insertAtCursor(text)
+      if (text && revision === draftRevision.current) insertAtCursor(text)
     } catch {
       /* clipboard permission denied */
     }
@@ -328,12 +390,13 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
   function handleSave() {
     if (!result || !finalOutput) return
     playTactileSound(activeTheme, 'special')
-    add({
+    const entry = appendHistory({
       input: sourceSnapshot || input,
       output: finalOutput,
       modeId,
       engine: result.engine,
     })
+    if (!entry) { setEditError('ذخیره نشد. حافظهٔ مرورگر در دسترس نیست یا پر شده است.'); return }
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }
@@ -366,13 +429,12 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
     dictation.start(
       (transcript, isFinal) => {
         const anchor = anchorRef.current
-        const combined = anchor
-          ? anchor.before +
+        if (!anchor) return
+        const combined = anchor.before +
             (anchor.before && !anchor.before.endsWith(' ') ? ' ' : '') +
             transcript +
             anchor.after
-          : transcript
-        setInput(combined)
+        changeDraft(combined, true)
         if (isFinal && settings.dictationAutoPolish && combined.trim()) {
           void handleEdit(modeId, combined)
         }
@@ -391,7 +453,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
         : null
 
   return (
-    <div className="mx-auto flex h-full max-w-6xl flex-col gap-2.5 lg:block lg:h-auto lg:space-y-5">
+    <div data-editor className="mx-auto flex h-full max-w-6xl flex-col gap-2.5 lg:block lg:h-auto lg:space-y-5">
       {/* Calm Single-Line Tone Bar + Primary Action */}
       <div className="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border pb-2.5 lg:gap-3 lg:pb-4">
         {/* Mobile: Single compact mode selector button (zero sideways chip scroll) */}
@@ -422,6 +484,8 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             <button
               type="button"
               onClick={() => setShowAllModes((v) => !v)}
+              ref={styleTrigger}
+              aria-haspopup="dialog"
               aria-expanded={showAllModes}
               className={`v-chip text-xs sm:text-[13px] ${!isQuickMode ? 'v-chip-active' : ''}`}
             >
@@ -433,6 +497,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             {showAllModes && (
               <div
                 className="glass-sheet-strong absolute right-0 top-12 z-40 w-[min(90vw,340px)] p-3"
+                ref={styleBox}
                 role="dialog"
                 aria-label="همهٔ سبک‌های نگارش"
               >
@@ -446,6 +511,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                       <button
                         key={m.id}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => selectMode(m.id)}
                         className={`flex min-h-[40px] flex-col items-start justify-center rounded-xl border px-2.5 py-1.5 text-start transition-colors cursor-pointer lg:min-h-[50px] lg:rounded-2xl lg:px-3 lg:py-2 ${
                           active
@@ -488,7 +554,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
           <button
             type="button"
             onClick={() => void handleEdit()}
-            disabled={busy || !input.trim()}
+            disabled={busy || comparing || !input.trim()}
             className="v-btn-primary min-h-[38px] shrink-0 px-4 text-xs lg:min-h-[44px] lg:px-6 lg:text-sm"
             title="اجرای ویرایش (⌘↵)"
           >
@@ -595,7 +661,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                 {faNum(words)} واژه
               </span>
             </div>
-            <div className="flex w-full items-center justify-between gap-1 lg:w-auto lg:justify-end lg:gap-1.5">
+            <div className="flex w-full flex-wrap items-center justify-between gap-1 lg:w-auto lg:justify-end lg:gap-1.5">
               <button
                 type="button"
                 onClick={() => insertAtCursor('\u200c')}
@@ -691,7 +757,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                       <button
                         type="button"
                         onClick={() => {
-                          setInput(item.text)
+                          changeDraft(item.text)
                           setShowStash(false)
                         }}
                         className="min-w-0 flex-1 truncate text-start font-medium text-ink hover:text-brand cursor-pointer"
@@ -769,7 +835,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             ref={inputRef}
             dir="rtl"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => changeDraft(e.target.value)}
             placeholder="متن فارسی خود را اینجا بنویسید یا بچسبانید…"
             className="min-h-0 flex-1 resize-none bg-transparent p-3.5 text-start text-[16px] leading-[1.8] text-ink placeholder:text-ink-soft/55 lg:min-h-[280px] lg:p-5 lg:text-[17px] lg:leading-[1.9]"
           />
@@ -790,7 +856,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               {!input && (
                 <button
                   type="button"
-                  onClick={() => setInput(SAMPLE_DRAFT)}
+                  onClick={() => changeDraft(SAMPLE_DRAFT)}
                   className="text-xs font-semibold text-brand hover:underline cursor-pointer"
                 >
                   امتحان با متن نمونه
@@ -845,7 +911,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
             )}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-hidden p-4 lg:overflow-y-auto lg:p-5">
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:overflow-y-auto lg:p-5">
             {busy && !liveOutput && (
               <p className="text-sm text-ink-soft">در حال بررسی و بازنویسی…</p>
             )}
@@ -885,6 +951,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                       <button
                         key={h.id}
                         type="button"
+                        aria-pressed={!rejected}
                         onClick={() => toggleHunk(h.id)}
                         className={`v-diff-hunk ${rejected ? 'v-diff-hunk-rejected' : ''}`}
                         title={
@@ -932,7 +999,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               <button
                 type="button"
                 onClick={() => void handleCopy()}
-                disabled={!finalOutput}
+                disabled={!result || busy || !finalOutput}
                 className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
               >
                 {copied ? <CheckGlyph size={13} /> : <CopyGlyph size={13} />}
@@ -941,7 +1008,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               <button
                 type="button"
                 onClick={handleApplyToDraft}
-                disabled={!result}
+                disabled={!result || busy}
                 className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
               >
                 جایگزینی
@@ -949,7 +1016,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               <button
                 type="button"
                 onClick={handleSave}
-                disabled={!result}
+                disabled={!result || busy}
                 className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
               >
                 {saved ? <CheckGlyph size={13} /> : <SaveGlyph size={13} />}
@@ -958,7 +1025,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
               <button
                 type="button"
                 onClick={handleShare}
-                disabled={!finalOutput}
+                disabled={!result || busy || !finalOutput}
                 className="v-btn-ghost min-h-[34px] shrink-0 px-2.5 py-1 text-xs"
                 aria-label="اشتراک‌گذاری"
               >
@@ -1003,16 +1070,18 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                     {item.label}
                   </span>
                   <p dir="rtl" className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
-                    {item.text}
+                    {item.edited.output}
                   </p>
                 </div>
                 <div className="flex items-center justify-between border-t border-border pt-2.5">
                   <button
                     type="button"
                     onClick={() => {
-                      setModeId(item.modeId)
-                      setSourceSnapshot(input.trim())
-                      setResult({ output: item.text, engine: result?.engine ?? 'offline', notes: [], changed: 1 })
+                      if (latestInputRef.current !== item.source) return
+                      selectMode(item.modeId)
+                      setSourceSnapshot(item.source)
+                      setResult(item.edited)
+                      setMobilePane('output')
                       setRejectedIds(new Set())
                       setOutputView('diff')
                       playTactileSound(activeTheme, 'special')
@@ -1023,7 +1092,7 @@ export function EditorScreen({ initialMode }: { initialMode?: string }) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void copyText(item.text)}
+                    onClick={() => void copyText(item.edited.output)}
                     className="text-xs font-semibold text-ink-soft hover:text-ink cursor-pointer"
                   >
                     کپی

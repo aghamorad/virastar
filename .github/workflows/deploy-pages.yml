@@ -33,6 +33,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify source and offline regression suites before deployment
+        run: |
+          set -eu
+          npm run typecheck
+          npm test
+          python3 tests/test_harness.py
+          python3 tests/chrome-package.test.py
+          python3 script/check_harness.py
+
       - name: Build application
         run: npm run build
         env:

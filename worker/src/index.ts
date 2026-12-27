@@ -1,14 +1,7 @@
-// Virastar AI Proxy — Cloudflare Worker v2.0.0
-// Fronts Cloudflare Workers AI (Gemma 4 / Llama 3.3 / Gemma 3 / Mistral Small)
-// for Persian rewriting AND Whisper Large v3 Turbo (+ Gemini Audio fallback)
-// for Persian speech-to-text dictation (`/transcribe`).
-//
-// Also supports optional pass-through BYO Cloudflare credentials via
-// `X-CF-Account-Id` + `X-CF-Api-Token` headers (forwarded in memory only,
-// never logged or stored) so users on web browsers can use their own free
-// Cloudflare Workers AI token with zero CORS errors.
+// Public Persian editor relay. A request has exactly one selected data recipient.
 
 export interface Env {
+  REQUEST_LIMIT?: { limit: (options: { key: string }) => Promise<{ success: boolean }> }
   /** Cloudflare Workers AI binding (default, zero-key backend). */
   AI?: { run: (model: string, options: Record<string, unknown>) => Promise<unknown> }
   /** Optional default Workers AI model override. */
@@ -32,9 +25,10 @@ const DEFAULT_ALLOWED_ORIGINS = [
 ]
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' }
-const SSE_HEADERS = { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
+const SSE_HEADERS = { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' }
 const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
+  'Cache-Control': 'no-store',
+  Vary: 'Origin',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-CF-Account-Id, X-CF-Api-Token, X-Gemini-Key',
 }
@@ -44,9 +38,7 @@ const HF_CHAT_URL = 'https://api-inference.huggingface.co/v1/chat/completions'
 
 // Proven high-quality Persian models on Cloudflare Workers AI:
 const DEFAULT_WORKERS_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
-const WORKERS_AI_FALLBACK_MODEL = '@cf/mistralai/mistral-small-3.1-24b-instruct'
 const DEFAULT_WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo'
-const FALLBACK_WHISPER_MODEL = '@cf/openai/whisper'
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash'
 const DEFAULT_HF_MODEL = 'Qwen/Qwen2.5-14B-Instruct'
 
@@ -69,20 +61,41 @@ function sseLine(obj: unknown): Uint8Array {
   return new TextEncoder().encode(`data: ${JSON.stringify(obj)}\n\n`)
 }
 
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
-}
-
+// Origin is a browser privacy control, not authentication. Native clients have
+// no Origin; all chargeable calls also require the edge rate-limit binding.
 function originAllowed(origin: string, allowed: string[]): boolean {
-  if (allowed.includes(origin) || allowed.includes('*')) return true
+  return allowed.includes(origin) ||
+    ['capacitor://localhost','ionic://localhost','https://localhost','http://localhost'].includes(origin) ||
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin)
+}
+function withOrigin(response: Response, origin: string | null): Response {
+  if (origin) response.headers.set('Access-Control-Allow-Origin',origin)
+  return response
+}
+class InputError extends Error {
+  status: number
+  constructor(status: number, message: string) { super(message); this.status = status }
+}
+async function boundedBody(request: Request | Response, limit: number): Promise<ArrayBuffer> {
+  const size = request.headers.get('Content-Length')
+  if (size && Number(size) > limit) throw new InputError(413,'request too large')
+  if (!request.body) throw new InputError(400,'missing body')
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let length = 0
   try {
-    const url = new URL(origin)
-    if (url.protocol === 'capacitor:' || url.protocol === 'ionic:') return true
-    if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return true
-  } catch {
-    return false
-  }
-  return false
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) break
+      length += next.value.byteLength
+      if (length > limit) { await reader.cancel(); throw new InputError(413,'request too large') }
+      chunks.push(next.value)
+    }
+  } finally { reader.releaseLock() }
+  const bytes = new Uint8Array(length)
+  let at = 0
+  for (const chunk of chunks) { bytes.set(chunk,at); at += chunk.byteLength }
+  return bytes.buffer
 }
 
 interface ChatMessage {
@@ -90,17 +103,10 @@ interface ChatMessage {
   content?: unknown
 }
 
-const CORRUPT_SCRIPT =
-  /[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Devanagari}]/u
-const CORRUPT_STRIP =
-  /[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Devanagari}]/gu
-
-function hasCorruptScript(value: string): boolean {
-  return CORRUPT_SCRIPT.test(value)
-}
-
-function stripThinking(value: string): string {
-  return value.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+// Do not strip scripts, punctuation, or literal markup from a writer's text.
+function editContent(text: string): string {
+  if (text.length > 100_000 || !text.trim()) throw Error('invalid provider response')
+  return text
 }
 
 // Extract text from any Workers AI response shape:
@@ -109,6 +115,8 @@ function stripThinking(value: string): string {
 // - `{ result: { response: "..." } }` or `{ result: { choices: [...] } }`
 function extractTextFromAnyShape(obj: any): string {
   if (!obj) return ''
+  const reason = obj?.choices?.[0]?.finish_reason
+  if (reason != null && reason !== 'stop') throw Error('incomplete edit')
   if (typeof obj === 'string') return obj
   if (typeof obj.response === 'string') return obj.response
   const choice = obj?.choices?.[0]
@@ -142,11 +150,11 @@ async function runByoCloudflareEdit(
 ): Promise<string> {
   const safeAccount = accountId.trim().replace(/[^a-zA-Z0-9_-]/g, '')
   if (!safeAccount) throw new Error('invalid cloudflare account id')
-  const safeModel = model && model.startsWith('@cf/') ? model : DEFAULT_WORKERS_AI_MODEL
+  const safeModel = ALLOWED_CF_MODELS.has(model) ? model : DEFAULT_WORKERS_AI_MODEL
   const url = `https://api.cloudflare.com/client/v4/accounts/${safeAccount}/ai/run/${safeModel}`
 
   const res = await fetch(url, {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
     headers: {
       Authorization: `Bearer ${apiToken.trim()}`,
       'Content-Type': 'application/json',
@@ -158,10 +166,8 @@ async function runByoCloudflareEdit(
       stream: false,
     }),
   })
-  const raw = await res.text().catch(() => '')
-  if (!res.ok) {
-    throw new Error(`cloudflare api ${res.status}: ${raw.slice(0, 200)}`)
-  }
+  if (!res.ok) throw new Error('upstream rejected request')
+  const raw = new TextDecoder().decode(await boundedBody(res,512_000))
   let parsed: any
   try {
     parsed = JSON.parse(raw)
@@ -169,10 +175,9 @@ async function runByoCloudflareEdit(
     throw new Error('cloudflare api returned invalid json')
   }
   if (parsed?.success === false) {
-    const msg = parsed?.errors?.[0]?.message || 'cloudflare api error'
-    throw new Error(`cloudflare api: ${msg}`)
+    throw new Error('upstream rejected request')
   }
-  const text = stripThinking(extractTextFromAnyShape(parsed))
+  const text = editContent(extractTextFromAnyShape(parsed))
   if (!text) throw new Error('cloudflare api returned empty text')
   return text
 }
@@ -189,7 +194,7 @@ async function runByoCloudflareTranscribe(
   const url = `https://api.cloudflare.com/client/v4/accounts/${safeAccount}/ai/run/${DEFAULT_WHISPER_MODEL}`
 
   const res = await fetch(url, {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
     headers: {
       Authorization: `Bearer ${apiToken.trim()}`,
       'Content-Type': 'application/json',
@@ -201,10 +206,8 @@ async function runByoCloudflareTranscribe(
       initial_prompt: prompt,
     }),
   })
-  const raw = await res.text().catch(() => '')
-  if (!res.ok) {
-    throw new Error(`cloudflare whisper ${res.status}: ${raw.slice(0, 200)}`)
-  }
+  if (!res.ok) throw new Error('upstream rejected request')
+  const raw = new TextDecoder().decode(await boundedBody(res,512_000))
   const parsed = JSON.parse(raw) as { success?: boolean; result?: { text?: string }; text?: string }
   const text = (parsed?.result?.text ?? parsed?.text ?? '').trim()
   if (!text) throw new Error('cloudflare whisper returned empty transcript')
@@ -223,16 +226,14 @@ async function runWorkersAiOnce(
   temperature: number,
 ): Promise<string> {
   if (!env.AI) throw new Error('workers ai not configured')
-  // Try non-streaming first for newer OpenAI-shaped models (Gemma 4 / Gemma 3 / Qwen 3)
-  // because their SSE chunks vary across Workers AI runtimes and non-streaming is
-  // fast (<1.5s) and clean to script-check before yielding.
+  // Normalize complete Workers AI response shapes before emitting our own SSE.
   const out = (await env.AI.run(model, {
     messages,
     max_tokens: maxTokens,
     temperature,
     stream: false,
   })) as any
-  const text = stripThinking(extractTextFromAnyShape(out))
+  const text = editContent(extractTextFromAnyShape(out))
   if (text) return text
   throw new Error(`workers ai (${model}) returned no text`)
 }
@@ -248,39 +249,7 @@ async function* workersAiStream(
   const words = user.trim().split(/\s+/).length
   const maxTokens = Math.min(8192, Math.max(2048, words * 8 + 512))
 
-  let firstText = ''
-  try {
-    firstText = await runWorkersAiOnce(env, model, messages, maxTokens, temperature)
-  } catch (err) {
-    // If a requested newer model (e.g. gemma-4) fails on the edge, fall back to Llama 3.3 or Mistral
-    const backup =
-      model === DEFAULT_WORKERS_AI_MODEL ? WORKERS_AI_FALLBACK_MODEL : DEFAULT_WORKERS_AI_MODEL
-    firstText = await runWorkersAiOnce(env, backup, messages, maxTokens, temperature)
-  }
-
-  if (!hasCorruptScript(firstText)) {
-    yield firstText
-    return
-  }
-
-  const corrective: ChatMessage[] = [
-    ...messages,
-    {
-      role: 'user',
-      content:
-        'خروجی قبلی نویسه‌های نامربوط غیرفارسی داشت. لطفاً فقط با خط و زبان فارسی بنویس و فقط متن نهایی را برگردان.',
-    },
-  ]
-  try {
-    const retried = await runWorkersAiOnce(env, model, corrective, maxTokens, 0.1)
-    if (retried && !hasCorruptScript(retried)) {
-      yield retried
-      return
-    }
-  } catch {
-    /* strip fallback below */
-  }
-  yield firstText.replace(CORRUPT_STRIP, '').trim()
+  yield await runWorkersAiOnce(env, model, messages, maxTokens, temperature)
 }
 
 // =========================================================================
@@ -303,7 +272,7 @@ async function* geminiStream(
   const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
   const words = user.trim().split(/\s+/).length
   const maxOutputTokens = Math.min(8192, Math.max(2048, words * 8 + 512))
-  const params = new URLSearchParams({ key: apiKey })
+
 
   const payload: Record<string, unknown> = {
     contents: [{ role: 'user', parts: [{ text: user }] }],
@@ -312,84 +281,50 @@ async function* geminiStream(
   if (system.trim()) payload.systemInstruction = { parts: [{ text: system }] }
 
   const res = await fetch(
-    `${GEMINI_BASE}/models/${model}:streamGenerateContent?alt=sse&${params}`,
+    `${GEMINI_BASE}/models/${model}:streamGenerateContent?alt=sse`,
     {
-      method: 'POST',
-      headers: JSON_HEADERS,
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
+      headers: { ...JSON_HEADERS, 'x-goog-api-key': apiKey },
       body: JSON.stringify(payload),
     },
   )
   if (!res.ok) {
-    const detail = await res.text().catch(() => '')
-    throw new Error(`gemini ${res.status} ${detail.slice(0, 200)}`)
+    throw new Error('upstream rejected request')
   }
   if (!res.body) throw new Error('gemini returned an empty response body')
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  let emitted = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let idx = buffer.indexOf('\n\n')
-    while (idx !== -1) {
-      const block = buffer.slice(0, idx)
-      buffer = buffer.slice(idx + 2)
-      for (const t of extractGeminiTexts(block)) {
-        emitted++
-        yield t
+  let emitted = false
+  let characters = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      buffer += chunk.done ? decoder.decode() : decoder.decode(chunk.value, {stream:true})
+      if (buffer.length > 256_000) throw Error('upstream event too large')
+      let end: number
+      while ((end = buffer.indexOf('\n')) >= 0 || (chunk.done && buffer.length)) {
+        const line = (end < 0 ? buffer : buffer.slice(0,end)).trim()
+        buffer = end < 0 ? '' : buffer.slice(end+1)
+        if (!line.startsWith('data:')) continue
+        const packet = JSON.parse(line.slice(5).trim())
+        const candidate = packet?.candidates?.[0]
+        if (packet.error || packet.promptFeedback?.blockReason) throw Error('upstream rejected edit')
+        if (candidate?.finishReason && candidate.finishReason !== 'STOP') throw Error('upstream incomplete')
+        for (const part of candidate?.content?.parts ?? []) {
+          if (part.thought !== true && typeof part.text === 'string' && part.text) {
+            characters += part.text.length
+            if (characters > 100_000) throw Error('upstream output too large')
+            emitted = true
+            yield part.text
+          }
+        }
+        if (candidate?.finishReason === 'STOP' && emitted) return
       }
-      if (finishedGemini(block)) return
-      idx = buffer.indexOf('\n\n')
+      if (chunk.done) throw Error('upstream closed before completion')
     }
-  }
-  if (buffer.trim()) {
-    for (const t of extractGeminiTexts(buffer)) {
-      emitted++
-      yield t
-    }
-  }
-  if (emitted === 0) throw new Error('gemini returned no content')
-}
-
-function extractGeminiTexts(block: string): string[] {
-  const texts: string[] = []
-  for (const line of block.split('\n')) {
-    const t = line.trim()
-    if (!t.startsWith('data:')) continue
-    const payload = t.slice(5).trim()
-    if (!payload || payload === '[DONE]') continue
-    let obj: any
-    try {
-      obj = JSON.parse(payload)
-    } catch {
-      continue
-    }
-    for (const part of obj?.candidates?.[0]?.content?.parts ?? []) {
-      if (part?.thought !== true && typeof part?.text === 'string' && part.text) {
-        texts.push(part.text)
-      }
-    }
-  }
-  return texts
-}
-
-function finishedGemini(block: string): boolean {
-  for (const line of block.split('\n')) {
-    const t = line.trim()
-    if (!t.startsWith('data:')) continue
-    const payload = t.slice(5).trim()
-    if (!payload) continue
-    try {
-      const obj = JSON.parse(payload)
-      if (obj?.candidates?.[0]?.finishReason) return true
-    } catch {
-      continue
-    }
-  }
-  return false
+  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
 }
 
 async function transcribeWithGemini(
@@ -402,10 +337,10 @@ async function transcribeWithGemini(
   const langLabel = language.startsWith('en')
     ? 'Persian and English (keep English words in Latin only if clearly spoken)'
     : 'Persian (Farsi)'
-  const url = `${GEMINI_BASE}/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`
+  const url = `${GEMINI_BASE}/models/${model}:generateContent`
   const res = await fetch(url, {
-    method: 'POST',
-    headers: JSON_HEADERS,
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
+    headers: { ...JSON_HEADERS, 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [
         {
@@ -427,13 +362,11 @@ async function transcribeWithGemini(
     }),
   })
   if (!res.ok) {
-    const detail = await res.text().catch(() => '')
-    throw new Error(`gemini audio ${res.status}: ${detail.slice(0, 180)}`)
+    throw new Error('upstream rejected audio')
   }
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
-  }
-  return (data.candidates?.[0]?.content?.parts?.[0]?.text ?? '').trim()
+  const candidate = (await res.json() as any)?.candidates?.[0]
+  if (candidate?.finishReason !== 'STOP') throw Error('incomplete transcript')
+  return (candidate.content?.parts ?? []).filter((p: any) => !p.thought && typeof p.text === 'string').map((p: any) => p.text).join('').trim()
 }
 
 // =========================================================================
@@ -455,15 +388,15 @@ async function* hfStream(
     max_tokens: Math.min(4096, Math.max(256, words * 4 + 120)),
   }
   const res = await fetch(HF_CHAT_URL, {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.HF_TOKEN}` },
     body: JSON.stringify(body),
   })
-  const text = await res.text().catch(() => '')
-  if (!res.ok) throw new Error(`huggingface ${res.status} ${text.slice(0, 300)}`)
+  if (!res.ok) throw new Error('upstream rejected request')
+  const text = new TextDecoder().decode(await boundedBody(res,512_000))
   const obj = JSON.parse(text) as { choices?: Array<{ message?: { content?: string } }> }
-  const content = obj?.choices?.[0]?.message?.content
-  if (typeof content === 'string' && content.trim()) yield content.trim()
+  const content = extractTextFromAnyShape(obj)
+  if (typeof content === 'string') yield editContent(content)
   else throw new Error('huggingface returned no text')
 }
 
@@ -481,128 +414,49 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary)
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
-  const binary = atob(base64)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-  return out
+async function handleTranscribe(request: Request, env: Env, bytes: ArrayBuffer): Promise<Response> {
+  const media = request.headers.get('Content-Type') || ''
+  let audio: string, mime: string, language: string, prompt: string, provider: string
+  try {
+    if (media.toLowerCase().startsWith('multipart/form-data;')) {
+      const form = await new Response(bytes,{headers:{'Content-Type':media}}).formData()
+      const file = form.get('audio')
+      if (!file || typeof file === 'string') return json(400,{error:'missing audio'})
+      audio = arrayBufferToBase64(await file.arrayBuffer()); mime = file.type || 'audio/webm'
+      language = String(form.get('language') ?? 'fa'); provider = String(form.get('provider') ?? 'whisper'); prompt = ''
+    } else {
+      const data = JSON.parse(new TextDecoder().decode(bytes))
+      audio = data.audioBase64; mime = data.mimeType ?? 'audio/webm'; language = data.language ?? 'fa'
+      provider = data.provider ?? 'whisper'; prompt = data.prompt ?? ''
+    }
+  } catch { return json(400,{error:'invalid audio request'}) }
+  if (typeof audio !== 'string' || !audio.length || audio.length > 16_000_000 ||
+      audio.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio) ||
+      typeof mime !== 'string' || !/^audio\/[a-zA-Z0-9.+-]+(?:;[a-zA-Z0-9= ,.-]+)?$/.test(mime) ||
+      !['fa','fa-IR','fa-en','en','en-US'].includes(language) || typeof prompt !== 'string' || prompt.length > 1000 ||
+      !['whisper','gemini'].includes(provider)) return json(400,{error:'invalid audio request'})
+  const cf = request.headers.get('X-CF-Account-Id')
+  const token = request.headers.get('X-CF-Api-Token')
+  const key = request.headers.get('X-Gemini-Key')
+  if ((cf && provider !== 'whisper') || (key && provider !== 'gemini')) return json(400,{error:'credentials do not match selected provider'})
+  try {
+    if (cf && token) {
+      const result = await runByoCloudflareTranscribe(cf,token,audio,language,prompt)
+      return json(200,{...result,provider:'byo-cloudflare'})
+    }
+    if (provider === 'gemini') {
+      const apiKey = key || env.GEMINI_API_KEY
+      if (!apiKey) return json(503,{error:'selected transcription service is not configured'})
+      const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+      return json(200,{text:await transcribeWithGemini(apiKey,model,audio,mime,language),model,provider:'gemini-audio'})
+    }
+    if (!env.AI) return json(503,{error:'selected transcription service is not configured'})
+    const result = await env.AI.run(DEFAULT_WHISPER_MODEL,{audio,language:language.slice(0,2),task:'transcribe',initial_prompt:prompt}) as {text?:string}
+    if (typeof result?.text !== 'string') throw Error('invalid transcript')
+    return json(200,{text:result.text,provider:'workersai-whisper',model:DEFAULT_WHISPER_MODEL})
+  } catch { return json(502,{error:'selected transcription service failed'}) }
 }
 
-async function handleTranscribe(request: Request, env: Env): Promise<Response> {
-  let audioBase64 = ''
-  let mimeType = 'audio/webm'
-  let language = 'fa'
-  let prompt = 'متن فارسی با املای استاندارد، نیم‌فاصله و نشانه‌گذاری دقیق.'
-  let provider = 'whisper'
-
-  const contentType = request.headers.get('Content-Type') || ''
-  if (contentType.includes('multipart/form-data')) {
-    const form = await request.formData()
-    const file = form.get('audio')
-    if (!file || typeof file === 'string') return json(400, { error: 'missing audio file' })
-    const blob = file as File
-    mimeType = blob.type || 'audio/webm'
-    audioBase64 = arrayBufferToBase64(await blob.arrayBuffer())
-    const langVal = form.get('language')
-    if (typeof langVal === 'string' && langVal.trim()) language = langVal.trim()
-    const provVal = form.get('provider')
-    if (typeof provVal === 'string' && provVal.trim()) provider = provVal.trim()
-  } else {
-    let body: {
-      audioBase64?: string
-      mimeType?: string
-      language?: string
-      prompt?: string
-      provider?: string
-    }
-    try {
-      body = await request.json()
-    } catch {
-      return json(400, { error: 'invalid json' })
-    }
-    audioBase64 = (body.audioBase64 ?? '').replace(/^data:[^;]+;base64,/, '').trim()
-    if (body.mimeType) mimeType = body.mimeType
-    if (body.language) language = body.language
-    if (body.prompt) prompt = body.prompt
-    if (body.provider) provider = body.provider
-  }
-
-  if (!audioBase64) return json(400, { error: 'empty audio' })
-  // Limit raw base64 size (~12 MB audio)
-  if (audioBase64.length > 16_000_000) return json(413, { error: 'audio too large' })
-
-  const cfAccountId = request.headers.get('X-CF-Account-Id')?.trim()
-  const cfApiToken = request.headers.get('X-CF-Api-Token')?.trim()
-  const userGeminiKey = request.headers.get('X-Gemini-Key')?.trim()
-
-  const errors: string[] = []
-
-  // 1. If user supplied their own Cloudflare token, run Whisper Large v3 Turbo on their account
-  if (cfAccountId && cfApiToken) {
-    try {
-      const res = await runByoCloudflareTranscribe(cfAccountId, cfApiToken, audioBase64, language, prompt)
-      return json(200, { text: res.text, provider: 'byo-cloudflare', model: res.model })
-    } catch (e) {
-      errors.push(errorMessage(e))
-    }
-  }
-
-  // 2. If explicitly requested Gemini Audio (and key available)
-  const geminiKey = userGeminiKey || env.GEMINI_API_KEY
-  if (provider === 'gemini' && geminiKey) {
-    try {
-      const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
-      const text = await transcribeWithGemini(geminiKey, model, audioBase64, mimeType, language)
-      return json(200, { text, provider: 'gemini-audio', model })
-    } catch (e) {
-      errors.push(errorMessage(e))
-    }
-  }
-
-  // 3. Hosted Cloudflare Workers AI Whisper Large v3 Turbo (zero external key!)
-  if (env.AI) {
-    try {
-      const out = (await env.AI.run(DEFAULT_WHISPER_MODEL, {
-        audio: audioBase64,
-        language: language.slice(0, 2) || 'fa',
-        task: 'transcribe',
-        initial_prompt: prompt,
-      })) as { text?: string }
-      const text = (out?.text ?? '').trim()
-      if (text) return json(200, { text, provider: 'workersai-whisper', model: DEFAULT_WHISPER_MODEL })
-    } catch (e) {
-      errors.push(`whisper-turbo: ${errorMessage(e)}`)
-      // Fallback to classic Whisper on Workers AI (expects number[] byte array)
-      try {
-        const bytes = Array.from(base64ToUint8Array(audioBase64))
-        const out = (await env.AI.run(FALLBACK_WHISPER_MODEL, {
-          audio: bytes,
-        })) as { text?: string }
-        const text = (out?.text ?? '').trim()
-        if (text) return json(200, { text, provider: 'workersai-whisper', model: FALLBACK_WHISPER_MODEL })
-      } catch (e2) {
-        errors.push(`whisper-base: ${errorMessage(e2)}`)
-      }
-    }
-  }
-
-  // 4. Fallback to Gemini Audio if Whisper failed and Gemini key is configured
-  if (geminiKey) {
-    try {
-      const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
-      const text = await transcribeWithGemini(geminiKey, model, audioBase64, mimeType, language)
-      return json(200, { text, provider: 'gemini-audio', model })
-    } catch (e) {
-      errors.push(errorMessage(e))
-    }
-  }
-
-  return json(502, { error: errors.join(' | ') || 'no transcription backend configured' })
-}
-
-// =========================================================================
-// 6. Routing & Failover
-// =========================================================================
 
 interface BackendProducer {
   id: string
@@ -649,10 +503,8 @@ function backendsInOrder(
   if (askedForWorkersAi && env.AI) push(workersai)
   if ((requested === 'hf' || requested === 'huggingface') && env.HF_TOKEN) push(hf)
 
-  // Failover chain: Workers AI → Gemini → HF
-  if (env.AI) push(workersai)
-  if (env.GEMINI_API_KEY) push(gemini)
-  if (env.HF_TOKEN) push(hf)
+  // No cross-provider fallthrough, even when multiple keys are configured.
+
   return list
 }
 
@@ -665,14 +517,14 @@ function streamResponse(
     async start(controller) {
       const send = (obj: unknown) => controller.enqueue(sseLine(obj))
       try {
-        let cur = first
+        let cur: IteratorResult<string> = first
         while (!cur.done) {
           if (cur.value) send({ text: cur.value })
           cur = await it.next()
         }
         send({ done: true, backend: backendId })
       } catch (e) {
-        send({ error: errorMessage(e) })
+        send({ error: 'selected editing service did not finish' })
       } finally {
         controller.close()
       }
@@ -689,21 +541,22 @@ async function answer(producers: BackendProducer[], wantStream: boolean): Promis
     try {
       first = await it.next()
     } catch (e) {
-      lastError = errorMessage(e)
+      lastError = 'selected editing service failed'
       continue
     }
 
+    if (first.done) { lastError = 'selected service returned no content'; continue }
     if (wantStream) return streamResponse(it, first, producer.id)
 
     let text = ''
-    let cur = first
+    let cur: IteratorResult<string> = first
     try {
       while (!cur.done) {
         if (cur.value) text += cur.value
         cur = await it.next()
       }
     } catch (e) {
-      lastError = errorMessage(e)
+      lastError = 'selected editing service failed'
       continue
     }
     if (!text.trim()) {
@@ -718,60 +571,35 @@ async function answer(producers: BackendProducer[], wantStream: boolean): Promis
   return json(502, { error: lastError })
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS })
-    }
-
-    const url = new URL(request.url)
-    const path = url.pathname.replace(/\/+$/, '') || '/'
-
+async function route(request: Request, env: Env, path: string): Promise<Response> {
+    if (request.method === 'OPTIONS') return new Response(null,{status:204,headers:CORS_HEADERS})
     if (request.method === 'GET' && (path === '/' || path === '/health')) {
-      return json(200, {
-        ok: true,
-        version: WORKER_VERSION,
-        defaultModel: env.WORKERS_AI_MODEL || DEFAULT_WORKERS_AI_MODEL,
-        models: Array.from(ALLOWED_CF_MODELS),
-        transcribe: Boolean(env.AI || env.GEMINI_API_KEY),
-        backends: [
-          ...(env.AI ? ['workersai'] : []),
-          ...(env.GEMINI_API_KEY ? ['gemini'] : []),
-          ...(env.HF_TOKEN ? ['hf'] : []),
-        ],
-      })
+      return json(200,{ok:true,version:WORKER_VERSION,defaultModel:env.WORKERS_AI_MODEL || DEFAULT_WORKERS_AI_MODEL,
+        models:[...ALLOWED_CF_MODELS],transcribe:Boolean(env.AI || env.GEMINI_API_KEY),
+        backends:[...(env.AI?['workersai']:[]),...(env.GEMINI_API_KEY?['gemini']:[]),...(env.HF_TOKEN?['hf']:[])]})
     }
+    if (!['/','/edit','/transcribe'].includes(path)) return json(404,{error:'not found'})
+    if (request.method !== 'POST') return json(405,{error:'method not allowed'})
+    if (!env.REQUEST_LIMIT) return json(503,{error:'request limit not configured'})
+    const limit = await env.REQUEST_LIMIT.limit({key:request.headers.get('CF-Connecting-IP') || 'unknown'})
+    if (!limit.success) return json(429,{error:'request limit reached; try again later'})
+    const content = request.headers.get('Content-Type')?.toLowerCase().split(';')[0].trim()
+    if (content !== 'application/json' && !(path === '/transcribe' && content === 'multipart/form-data')) return json(415,{error:'unsupported request format'})
+    const cf = request.headers.get('X-CF-Account-Id'), token = request.headers.get('X-CF-Api-Token'), gem = request.headers.get('X-Gemini-Key')
+    if ((cf !== null || token !== null) && (!cf || !/^[a-f0-9]{32}$/i.test(cf) || !token?.trim() || token.length > 512 || gem !== null))
+      return json(400,{error:'invalid Cloudflare credential pair'})
+    if (gem !== null && (path !== '/transcribe' || !gem.trim() || gem.length > 256)) return json(400,{error:'unexpected credential'})
+    const bytes = await boundedBody(request,path === '/transcribe' ? 16_100_000 : 100_000)
+    if (path === '/transcribe') return handleTranscribe(request,env,bytes)
+    let body
+    try { body = JSON.parse(new TextDecoder().decode(bytes)) } catch { return json(400,{error:'invalid JSON'}) }
+    if (!Array.isArray(body?.messages) || body.messages.length > 16) return json(400,{error:'invalid chat messages'})
+    const messages: ChatMessage[] = body.messages
+    if (messages.some(m => !m || !['user','system','assistant'].includes(m.role ?? '') || typeof m.content !== 'string'))
+      return json(400,{error:'invalid chat messages'})
+    if (messages.reduce((n,m)=>n+(m.content as string).length,0)>20_000) return json(413,{error:'text too long'})
 
-    if (request.method !== 'POST') {
-      return json(405, { error: 'method not allowed' })
-    }
 
-    const origin = request.headers.get('Origin')
-    const allowed = (env.ALLOWED_ORIGINS ?? DEFAULT_ALLOWED_ORIGINS.join(','))
-      .split(',')
-      .map((s) => s.trim())
-    if (origin && !originAllowed(origin, allowed)) {
-      return json(403, { error: 'origin not allowed' })
-    }
-
-    if (path === '/transcribe') {
-      return handleTranscribe(request, env)
-    }
-
-    let body: {
-      backend?: string
-      model?: string
-      stream?: boolean
-      messages?: ChatMessage[]
-      temperature?: number
-    }
-    try {
-      body = await request.json()
-    } catch {
-      return json(400, { error: 'invalid json' })
-    }
-
-    const messages = Array.isArray(body.messages) ? body.messages : []
     const user = messages
       .filter((m) => m.role === 'user')
       .map((m) => String(m.content ?? ''))
@@ -779,7 +607,11 @@ export default {
     if (!user.trim()) return json(400, { error: 'no user message' })
     if (user.length > 20_000) return json(413, { error: 'text too long' })
 
-    const temperature = typeof body.temperature === 'number' ? body.temperature : 0.3
+    const temperature = body.temperature ?? 0.3
+    if (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) return json(400,{error:'invalid temperature'})
+    if (body.backend !== undefined && !['workersai','cloudflare','gemini','hf','huggingface'].includes(body.backend)) return json(400,{error:'unknown provider'})
+    if (cf && body.backend && !['workersai','cloudflare'].includes(body.backend)) return json(400,{error:'credentials do not match selected provider'})
+    if (body.model !== undefined && (typeof body.model !== 'string' || body.model.length > 120 || (body.model.startsWith('@cf/') && !ALLOWED_CF_MODELS.has(body.model)))) return json(400,{error:'unsupported model'})
 
     // Optional BYO Cloudflare Account ID + API Token pass-through (zero CORS for web users!)
     const cfAccountId = request.headers.get('X-CF-Account-Id')?.trim()
@@ -806,6 +638,18 @@ export default {
 
     const requested = typeof body.backend === 'string' ? body.backend.trim() : ''
     const producers = backendsInOrder(env, requested, user, messages, temperature, body.model)
+    if (!producers.length) return json(503,{error:'selected editing service unavailable'})
     return answer(producers, body.stream === true)
-  },
+}
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const origin = request.headers.get('Origin')
+    const allowed = (env.ALLOWED_ORIGINS ?? DEFAULT_ALLOWED_ORIGINS.join(',')).split(',').map(s=>s.trim())
+    if (origin !== null && !originAllowed(origin,allowed)) return json(403,{error:'origin not allowed'})
+    try {
+      return withOrigin(await route(request,env,new URL(request.url).pathname.replace(/\/+$/,'') || '/'),origin)
+    } catch (error) {
+      return withOrigin(error instanceof InputError ? json(error.status,{error:error.message}) : json(503,{error:'service unavailable'}),origin)
+    }
+  }
 }

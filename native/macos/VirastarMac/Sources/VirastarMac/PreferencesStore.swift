@@ -42,7 +42,7 @@ enum AIBackend: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .workersAI: return "کلودفلر ویراستار (پیش‌فرض)"
+        case .workersAI: return "سرویس ابری ویراستار"
         case .byoCloudflare: return "کلید شخصی کلودفلر"
         case .directGemini: return "Google Gemini (کلید شخصی)"
         case .directGroq: return "Groq (سریع · کلید شخصی)"
@@ -51,9 +51,11 @@ enum AIBackend: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
+    var sendsOffDevice: Bool { self != .offlineRules && self != .localOpenAI }
+
     var shortLabel: String {
         switch self {
-        case .workersAI: return "کلودفلر"
+        case .workersAI: return "سرویس ابری ویراستار"
         case .byoCloudflare: return "کلودفلر شخصی"
         case .directGemini: return "Gemini"
         case .directGroq: return "Groq"
@@ -64,10 +66,10 @@ enum AIBackend: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .workersAI: return "آمادهٔ کار، بدون نیاز به حساب یا کلید."
-        case .byoCloudflare: return "سهمیهٔ رایگان جداگانه با Account ID و Token شما."
-        case .directGemini: return "اتصال مستقیم با کلید رایگان Google AI Studio."
-        case .directGroq: return "پاسخ‌گویی فوق‌سریع با کلید Groq."
+        case .workersAI: return "با انتخاب این گزینه، متن به سرویس ویراستار و ارائه‌دهندهٔ ابری آن فرستاده می‌شود."
+        case .byoCloudflare: return "ارسال مستقیم متن به Cloudflare با توکن شخصی شما."
+        case .directGemini: return "ارسال متن به Google Gemini با کلید شخصی."
+        case .directGroq: return "ارسال متن به Groq با کلید شخصی."
         case .localOpenAI: return "اجرای کامل روی مک با IbnSina 3B، Qwen یا هر مدل محلی."
         case .offlineRules: return "اصلاح فوری نیم‌فاصله، حروف عربی و نشانه‌گذاری بدون اینترنت."
         }
@@ -97,14 +99,14 @@ struct ModelPreset: Identifiable, Hashable, Sendable {
     ]
 }
 
-struct WritingPreferencesData: Codable, Sendable {
+struct WritingPreferencesData: Codable, Equatable, Sendable {
     var length: EditLength = .normal
     var intensity: EditIntensity = .balanced
     var glossary: [String] = []
     var preferredLocalModelID: String = LocalPersianModel.defaultModelID
 
     // Real AI Provider, Model & API Key Configuration
-    var backend: AIBackend = .workersAI
+    var backend: AIBackend = .offlineRules
     var cloudflareModel: String = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     var cloudflareAccountID: String = ""
     var cloudflareAPIToken: String = ""
@@ -115,7 +117,24 @@ struct WritingPreferencesData: Codable, Sendable {
     var localEndpoint: String = "http://127.0.0.1:8000/v1"
     var localModel: String = LocalPersianModel.defaultModelID
 
+    enum CodingKeys: String, CodingKey { case length, intensity, glossary, preferredLocalModelID, backend, cloudflareModel, cloudflareAccountID, cloudflareAPIToken, geminiAPIKey, geminiModel, groqAPIKey, groqModel, localEndpoint, localModel }
+
     init() {}
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(length, forKey: .length)
+        try c.encode(intensity, forKey: .intensity)
+        try c.encode(glossary, forKey: .glossary)
+        try c.encode(preferredLocalModelID, forKey: .preferredLocalModelID)
+        try c.encode(backend, forKey: .backend)
+        try c.encode(cloudflareModel, forKey: .cloudflareModel)
+        try c.encode(cloudflareAccountID, forKey: .cloudflareAccountID)
+        try c.encode(geminiModel, forKey: .geminiModel)
+        try c.encode(groqModel, forKey: .groqModel)
+        try c.encode(localEndpoint, forKey: .localEndpoint)
+        try c.encode(localModel, forKey: .localModel)
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -123,7 +142,7 @@ struct WritingPreferencesData: Codable, Sendable {
         intensity = try c.decodeIfPresent(EditIntensity.self, forKey: .intensity) ?? .balanced
         glossary = try c.decodeIfPresent([String].self, forKey: .glossary) ?? []
         preferredLocalModelID = try c.decodeIfPresent(String.self, forKey: .preferredLocalModelID) ?? LocalPersianModel.defaultModelID
-        backend = try c.decodeIfPresent(AIBackend.self, forKey: .backend) ?? .workersAI
+        backend = try c.decodeIfPresent(AIBackend.self, forKey: .backend) ?? .offlineRules
         cloudflareModel = try c.decodeIfPresent(String.self, forKey: .cloudflareModel) ?? "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         cloudflareAccountID = try c.decodeIfPresent(String.self, forKey: .cloudflareAccountID) ?? ""
         cloudflareAPIToken = try c.decodeIfPresent(String.self, forKey: .cloudflareAPIToken) ?? ""
@@ -139,22 +158,45 @@ struct WritingPreferencesData: Codable, Sendable {
 @MainActor
 final class PreferencesStore: ObservableObject {
     @Published var data: WritingPreferencesData {
-        didSet { persist() }
+        didSet { persist(previous: oldValue) }
     }
 
     private let fileURL: URL
 
-    init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let dir = base.appendingPathComponent("Virastar", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.fileURL = dir.appendingPathComponent("preferences.json")
-        if let raw = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode(WritingPreferencesData.self, from: raw) {
-            self.data = decoded
-        } else {
-            self.data = WritingPreferencesData()
+    private let vault: SecretVault
+    @Published private(set) var persistenceWarning: String?
+    private var legacyPending = false
+    private var undecodableFile = false
+
+    init(fileURL: URL? = nil, vault: SecretVault = SystemSecretVault()) {
+        self.vault = vault
+        if let fileURL { self.fileURL = fileURL } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let dir = base.appendingPathComponent("Virastar", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            self.fileURL = dir.appendingPathComponent("preferences.json")
+        }
+        let raw = try? Data(contentsOf: self.fileURL)
+        let decoded = raw.flatMap { try? JSONDecoder().decode(WritingPreferencesData.self, from: $0) }
+        if decoded == nil && (raw != nil || FileManager.default.fileExists(atPath:self.fileURL.path)) {
+            self.data = WritingPreferencesData(); undecodableFile = true
+            persistenceWarning = "تنظیمات قبلی خوانده نشد؛ برای جلوگیری از پاک شدن آن‌ها، تغییرات این نشست ذخیره نمی‌شوند."
+            return
+        }
+        var loaded = decoded ?? WritingPreferencesData()
+        let legacy = ProviderSecret.allCases.filter { !loaded[keyPath: $0.field].isEmpty }
+        self.data = loaded
+        do {
+            // Complete all writes before removing even one legacy credential.
+            for key in legacy { try vault.put(loaded[keyPath: key.field], for: key) }
+            for key in ProviderSecret.allCases where !legacy.contains(key) {
+                if let value = try vault.get(key) { loaded[keyPath: key.field] = value }
+            }
+            if !legacy.isEmpty { try PrivateStorage.write(JSONEncoder().encode(loaded), to: self.fileURL) }
+            self.data = loaded
+        } catch {
+            legacyPending = !legacy.isEmpty
+            persistenceWarning = "دسترسی به کلیددان مک یا ذخیرهٔ تنظیمات ممکن نشد. اطلاعات قبلی حذف نشد."
         }
     }
 
@@ -207,8 +249,17 @@ final class PreferencesStore: ObservableObject {
         return parts.joined(separator: "\n")
     }
 
-    private func persist() {
-        guard let encoded = try? JSONEncoder().encode(data) else { return }
-        try? encoded.write(to: fileURL, options: .atomic)
+    private func persist(previous: WritingPreferencesData) {
+        guard !undecodableFile else { return }
+        do {
+            for key in ProviderSecret.allCases where (legacyPending && !data[keyPath: key.field].isEmpty) || data[keyPath: key.field] != previous[keyPath: key.field] {
+                try vault.put(data[keyPath: key.field], for: key)
+            }
+            try PrivateStorage.write(JSONEncoder().encode(data), to: fileURL)
+            legacyPending = false
+            persistenceWarning = nil
+        } catch {
+            persistenceWarning = "تنظیمات ذخیره نشد. به کلیددان مک و پوشهٔ برنامه دسترسی بدهید و دوباره تلاش کنید."
+        }
     }
 }

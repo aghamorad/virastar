@@ -1,0 +1,11 @@
+# Virastar: a quick guide to selections, privacy and updates
+
+**To rewrite a selection:** highlight text in Chrome, right-click, and choose **بررسی متن در ویراستار…**. A Virastar tab opens with the selection. Nothing has been sent to an AI service. Review it and choose **فرستادن برای ویرایش** only if you're happy to send that text to Cloudflare. **فقط اصلاح ک و ی (آفلاین)** changes only Arabic forms of those two letters on your device. Review the result, press **کپی متن ویرایش‌شده**, then paste it back yourself. The site you selected the text on never gets the new draft from Virastar.
+
+If the tab opens without the text, reselect it or paste it. The handoff expires in 30 seconds or if the extension restarts. If the cloud request fails, your original hasn't been changed and your clipboard hasn't been overwritten. To discard the draft, close the tab.
+
+**Updates:** the browser only reloads a version that is already on its own web deployment. It doesn't clear your browser's caches. The Android app requires an official matching installer and checksum; seeing the installer is not the same as finishing installation. On iOS you still complete the update in SideStore. A sideloaded Chrome extension has its own version; it isn't outdated just because the Android or web version differs. For a manually loaded extension, replace its bundle with a reviewed build and reload the extension in Chrome.
+
+**For the next maintainer:** the private candidate is not a deployment. Prove a context-menu selection in a clean Chrome profile, stage a separate rate-limited Worker, and verify the actual mobile installer / SideStore handoffs before promoting. Do not send a real person's text or audio simply to see whether it works.
+
+**Run the offline proof:** `node scripts/qa-chrome-extension.cjs` opens a separate disposable Chrome profile, loads the actual unpacked extension, and exercises local normalization, an explicitly requested mocked cloud edit, and an unavailable provider. It does not open your profile, use an API key, or write your clipboard. Set `CHROME_BIN` to a compatible Chrome executable if needed. This is a real extension-page test, not a physical right-click or an online service test.

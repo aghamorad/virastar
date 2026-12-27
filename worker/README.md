@@ -1,56 +1,11 @@
-# سرور ویرایش ویراستار (Worker)
+# سرور ویرایش ویراستار
 
-این پوشه یک «نمایندهٔ» رایگان است که ویرایش آنلاینِ ویراستار را امکان‌پذیر می‌کند:
-وب‌سایت ویراستار (که روی GitHub Pages است و هیچ سروری ندارد) درخواست ویرایش را به این
-Worker می‌فرستد، اینجا به هوش مصنوعی منتقل می‌شود و جواب برمی‌گردد. کلیدِ هوش مصنوعی فقط
-اینجا نگهداری می‌شود؛ کاربران هیچ‌وقت آن را نمی‌بینند و هیچ تنظیمی لازم ندارند.
+وب‌سایت و افزونه برای ویرایش آنلاین، متن انتخاب‌شده را به این سرور و سپس به سرویس انتخابی می‌فرستند. ویرایش آفلاین به این سرور نیازی ندارد. صدای دیکته هم فقط با درخواست کاربر به سرویس انتخابی می‌رود. اگر آن سرویس کار نکند، ویراستار بدون اجازه متن یا صدا را به شرکت دیگری نمی‌فرستد. کلید شخصی که از طریق سرور می‌فرستید در همان درخواست در دسترس سرور قرار می‌گیرد؛ برنامه آن را در لاگ نمی‌نویسد.
 
-هزینه: Cloudflare (سطح رایگان — چند ده‌هزار درخواست در روز) برای یک اپ شخصی کاملاً کافی است.
+## Owner / agent notes
 
-## مدل پشت سرور
-
-جوابِ Worker به‌صورت «جریان» (stream) برمی‌گردد؛ یعنی برنامه در همان لحظه که مدل دارد
-می‌نویسد، متن را نشان می‌دهد و کاربر لازم نیست منتظر تمام‌شدن بماند.
-
-ترتیبِ مدل‌ها: اول مدلی که درخواست می‌گوید (برنامهٔ ویراستار پیش‌فرضش «گوگل‌جمینی» است)،
-بعد بقیهٔ مدل‌هایی که این‌جا تنظیم شده‌اند. اگر یکی از کار بیفتد (مثلاً کلیدِ جمینی سهمیه‌اش
-تمام شود)، خودش سریع به مدل بعدی می‌پرد و ویرایش واقعی هوش مصنوعی ادامه پیدا می‌کند — نه اینکه
-به قواعد ساده بیفتد.
-
-- **گوگل‌جمینی** — بهترین کیفیت فارسی؛ اگر `GEMINI_API_KEY` باشد، اولین انتخاب است.
-- **Workers AI خودِ Cloudflare** — مدل `Llama 3.3 70B`، بدون هیچ کلیدِ خارجی؛ سرویسِ خودِ
-  Cloudflare است و وقتی جمینی در دسترس نباشد جایش را می‌گیرد. اگر مدل حرفِ چینی/لاتینی در متن
-  فارسی بیندازد، همین‌جا خودش را اصلاح می‌کند و حروف اضافه را پاک می‌کند.
-- **اختیاری‌ها:** `WORKERS_AI_MODEL` (مدل دیگری از Workers AI) یا `HF_TOKEN` (HuggingFace) —
-  به‌عنوان آخرین گزینهٔ پشتیبان.
-
-## راه‌اندازی (فقط یک ورود لازم است؛ نیازی به کلید نیست)
-
-**۱) وارد Cloudflare شو** (فقط بار اول؛ این شرکتِ خودِ گوگل نیست)
-```bash
-cd worker
-npm install
-npx wrangler login
-```
-یک صفحهٔ مرورگر باز می‌شود. با **ایمیل و رمز، یا ورود با اپل/گیت‌هاب** وارد شو (نگو «ادامه با گوگل» چون گوگل شما را بلاک کرده).
-
-**۲) منتشر کن** — اتصال به هوش مصنوعی از قبل در `wrangler.toml` تنظیم است (`[ai] binding = "AI"`):
-```bash
-npx wrangler deploy
-```
-در انتها یک آدرس می‌دهد مثل `https://virastar-edit.kharkhan.workers.dev`. آدرسِ فعلیِ برنامه از قبل
-در `domain/engine.ts` به‌عنوان پیش‌فرض گذاشته شده؛ اگر آدرس عوض شد، همان یک خط را به‌روز کن و دوباره منتشر کن.
-
-**۳) (اختیاری) مدل دیگری بگذار** — برای عوض‌کردن مدلِ Workers AI:
-```bash
-npx wrangler secret put WORKERS_AI_MODEL
-# مثلاً: @cf/meta/llama-3.3-70b-instruct-fp8-fast
-```
-
-## تست سریع
-در مرورگر «ویرایش کن» را بزن؛ اگر برچسب نتیجه «آنلاین» شد و متنِ روانِ فارسی برگشت، همه‌چیز درست است.
-
-## نکته‌های امنیتی
-- کلید فقط روی سرور Cloudflare نگهداری می‌شود و در هیچ کدِ مرورگر نمی‌آید.
-- Worker فقط از دامنه‌های فهرست‌شده در `DEFAULT_ALLOWED_ORIGINS` درخواست می‌پذیرد؛ اگر خواستی
-  محدودتر کنی، آن را با متغیر محیطی `ALLOWED_ORIGINS` جایگزین کن.
+- Public health: GET /health. Editing: POST / or /edit. Dictation: POST /transcribe. Keep deployed Pages/custom domains in ALLOWED_ORIGINS. Capacitor localhost and Chrome extension clients may access the public service. Browser Origin is not authentication: native clients need no Origin.
+- Bind Workers AI to AI, and the per-location rate limiter to REQUEST_LIMIT as declared in wrangler.toml. Without the limiter, inference returns 503; above its allowance it returns 429. This is not a global spending cap. Set an appropriate account-level budget/usage policy before deploying publicly. No real deployment is part of the test suite.
+- Cloudflare is the default editor and Whisper the default transcription route. Gemini and HF editing require an explicit provider request and server configuration. Configure any provider secrets using your trusted secret store; never put tokens in URLs, client artifacts, logs or source control. For audio, send only credentials for the selected provider.
+- The edit body is capped at 100,000 bytes, 16 messages, and 20,000 characters for all message content together. Audio is capped before parsing, then validated. A failed provider does not trigger a cross-provider retry. A successful streamed edit ends with a done packet. An error or dropped connection is not a completed edit.
+- From the repository root, run `node --test tests/worker-boundaries.test.mjs` with a current Node version supporting TypeScript stripping. These tests use dummy text, fake providers, and a synthetic limiter. They do not prove the live service, budget or Cloudflare deployment configuration.

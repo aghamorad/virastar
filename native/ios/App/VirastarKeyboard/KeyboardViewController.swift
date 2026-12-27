@@ -58,8 +58,20 @@ class KeyboardViewController: UIInputViewController {
     private var numericMode = false
     private var stylePickerOpen = false
     private var isEditingLive = false
-    private var lastOriginalText: String?
-    private var lastInsertedCount: Int = 0
+    private var lastEdit: (Selection,String)?
+    private var revision = 0
+    private var job = UUID()
+    private func selection() -> Selection? {
+        let p=textDocumentProxy
+        guard let t=p.selectedText, !t.isEmpty, t.utf16.count <= 8192, p.isSecureTextEntry != true else {return nil}
+        return Selection(doc:p.documentIdentifier,before:p.documentContextBeforeInput,after:p.documentContextAfterInput,text:t)
+    }
+    override func textWillChange(_ textInput: UITextInput?) { super.textWillChange(textInput); revision += 1 }
+    override func selectionWillChange(_ textInput: UITextInput?) {super.selectionWillChange(textInput); revision += 1}
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated); revision += 1; job=UUID(); lastEdit=nil; isEditingLive=false
+        undoButton?.isHidden=true
+    }
 
     // UI Elements
     private var mainStack: UIStackView!
@@ -502,160 +514,113 @@ class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func handleDictationTap() {
-        // Apple restricts microphone access inside iOS Keyboard Extensions;
-        // guide the user or open Virastar's built-in dictation screen cleanly.
-        if !hasFullAccess {
-            showStatus("برای گفتار و هوش مصنوعی، Allow Full Access را در تنظیمات کیبورد روشن کنید.")
-            return
-        }
-        guard let url = URL(string: "virastar://edit") else { return }
-        var responder: UIResponder? = self
-        while responder != nil {
-            if let application = responder as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
-                return
-            }
-            responder = responder?.next
-        }
-        showStatus("برای گفتار فارسی با میکروفون، برنامهٔ ویراستار را باز کنید.")
+        // A keyboard extension may not open UIApplication or capture host audio.
+        showStatus("برای گفتار فارسی، برنامهٔ ویراستار را باز کنید.")
     }
 
     @objc private func handleUndo() {
-        guard let orig = lastOriginalText else { return }
-        for _ in 0..<lastInsertedCount {
-            textDocumentProxy.deleteBackward()
+        guard let (original,replacement)=lastEdit, let live=selection(),
+              original.same(live, expected: replacement) else {
+            showStatus("برای بازگردانی، همان بخش ویرایش‌شده را انتخاب کنید."); return
         }
-        textDocumentProxy.insertText(orig)
-        lastOriginalText = nil
-        lastInsertedCount = 0
-        undoButton.isHidden = true
+        textDocumentProxy.insertText(original.text)
+        lastEdit=nil; undoButton.isHidden=true
         showStatus("متن اصلی بازگردانده شد.")
     }
-
     @objc private func handleMagicEdit() {
-        guard !isEditingLive else { return }
-        let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        let trimmed = before.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            showStatus("ابتدا متنی بنویسید تا ویراستار آن را پیرایش کند.")
-            return
+        guard !isEditingLive else {return}
+        guard let source=selection(), !source.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            showStatus("ابتدا بخشی از متن را برای ویرایش انتخاب کنید."); return
         }
-
-        let mode = currentMode()
-
-        // If user did not grant Full Access, apply instant offline Persian polish cleanly
-        if !hasFullAccess {
-            applyReplacement(original: before, replacement: polishPersianOffline(before))
-            showStatus("آفلاین: نیم‌فاصله اصلاح شد (برای هوش مصنوعی Allow Full Access را روشن کنید).")
-            return
+        let epoch=revision, id=UUID();job=id
+        func finish(_ replacement:String,_ message:String) {
+            guard job==id else {return}
+            isEditingLive=false;refreshToolbarTitles()
+            guard epoch==revision,let live=selection(),source.same(live),!replacement.isEmpty else {
+                showStatus("انتخاب تغییر کرد؛ متن دست‌نخورده ماند.");return
+            }
+            guard !source.text.utf8.elementsEqual(replacement.utf8) else {showStatus("تغییری لازم نبود.");return}
+            // insertText replaces precisely the host's current selection in one operation.
+            textDocumentProxy.insertText(replacement)
+            lastEdit=(source,replacement);undoButton.isHidden=false;showStatus(message)
         }
-
-        isEditingLive = true
-        refreshToolbarTitles()
-        showStatus("در حال ویرایش به سبک «\(mode.label)»…")
-
-        requestAiRewrite(input: before, mode: mode) { [weak self] result in
+        guard hasFullAccess else {finish(polishPersianOffline(source.text),"ویرایش آفلاین انجام شد.");return}
+        isEditingLive=true;refreshToolbarTitles()
+        requestAiRewrite(input:source.text,mode:currentMode()){ [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.isEditingLive = false
-                self.refreshToolbarTitles()
+                guard let self=self else{return}
                 switch result {
-                case .success(let rewritten):
-                    self.applyReplacement(original: before, replacement: rewritten)
-                    self.showStatus("متن با هوش مصنوعی به سبک «\(mode.label)» ویرایش شد.")
-                case .failure:
-                    self.applyReplacement(original: before, replacement: self.polishPersianOffline(before))
-                    self.showStatus("آفلاین: نیم‌فاصله و نشانه‌گذاری متن اصلاح شد.")
+                case let .success(text):finish(text,"متن انتخاب‌شده ویرایش شد.")
+                case .failure:finish(self.polishPersianOffline(source.text),"فقط ویرایش آفلاین انجام شد.")
                 }
             }
         }
     }
 
-    private func applyReplacement(original: String, replacement: String) {
-        lastOriginalText = original
-        for _ in 0..<original.count {
-            textDocumentProxy.deleteBackward()
+    private func requestAiRewrite(input: String, mode: StyleMode, completion: @escaping (Result<String, Error>) -> Void) {
+        let fail=NSError(domain:"VirastarKeyboard",code:1)
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:suiteName) != nil else {completion(.failure(fail));return}
+        let d=sharedDefaults(), backend=d.string(forKey:"virastar_backend") ?? "rules"
+        let model=d.string(forKey:"virastar_model") ?? defaultModel
+        let system=mode.instruction+"\nفقط متن نهایی را برگردان؛ اعداد و اسامی را حفظ کن."
+        let messages=[["role":"system","content":system],["role":"user","content":input]]
+        var endpoint=defaultEndpoint, headers=[String:String]()
+        var body:[String:Any]=["model":model,"messages":messages,"stream":false,"temperature":0.3]
+        switch backend {
+        case "workersai","gemini": body["backend"]=backend
+        case "custom-worker":
+            guard let e=d.string(forKey:"virastar_endpoint"),!e.isEmpty else {completion(.failure(fail));return};endpoint=e
+            body["backend"]="workersai"
+        case "byo-cloudflare":
+            guard let account=KeyboardSecrets.get("cloudflareAccountId"),account.range(of:"^[0-9A-Fa-f]{32}$",options:.regularExpression) != nil,
+                let token=KeyboardSecrets.get("cloudflareApiToken"),!token.isEmpty, model.range(of:"^@cf/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$",options:.regularExpression) != nil,
+                !model.contains("..") else {completion(.failure(fail));return}
+            endpoint="https://api.cloudflare.com/client/v4/accounts/"+account+"/ai/run/"+model;headers["Authorization"]="Bearer "+token
+            body.removeValue(forKey:"model")
+        case "direct-gemini":
+            guard let token=KeyboardSecrets.get("geminiApiKey"), !token.isEmpty else{completion(.failure(fail));return}
+            endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+            headers["x-goog-api-key"]=token
+            body=["systemInstruction":["parts":[["text":system]]],"contents":[["role":"user","parts":[["text":input]]]]]
+        case "direct-groq":
+            guard let token=KeyboardSecrets.get("groqApiKey"),!token.isEmpty else{completion(.failure(fail));return}
+            endpoint="https://api.groq.com/openai/v1/chat/completions";headers["Authorization"]="Bearer "+token
+            body["model"]="llama-3.3-70b-versatile"
+        default:completion(.failure(fail));return  // e.g. local-only/rules must not send text away.
         }
-        textDocumentProxy.insertText(replacement)
-        lastInsertedCount = replacement.count
-        undoButton.isHidden = false
+        guard let url=URL(string:endpoint),url.scheme=="https",url.host != nil,url.user==nil,url.password==nil else{completion(.failure(fail));return}
+        var req=URLRequest(url:url,timeoutInterval:25);req.httpMethod="POST"
+        headers["Content-Type"]="application/json; charset=utf-8";req.allHTTPHeaderFields=headers
+        req.httpBody=try? JSONSerialization.data(withJSONObject:body)
+        let session=URLSession(configuration:.ephemeral)
+        Task {
+            defer {session.invalidateAndCancel()}
+            do {
+                let (stream,response)=try await session.bytes(for:req,delegate:NoRedirect())
+                guard let http=response as? HTTPURLResponse,(200..<300).contains(http.statusCode),response.expectedContentLength<=1_048_576 else{throw fail}
+                var data=Data()
+                for try await byte in stream {guard data.count<1_048_576 else{throw fail};data.append(byte)}
+                guard let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw fail}
+                var content:String?
+                switch backend {
+                case "direct-gemini":
+                    let candidate=(obj["candidates"] as? [[String:Any]])?.first?["content"] as? [String:Any]
+                    content=(candidate?["parts"] as? [[String:Any]])?.first?["text"] as? String
+                case "byo-cloudflare":content=(obj["result"] as? [String:Any])?["response"] as? String
+                default:let msg=(obj["choices"] as? [[String:Any]])?.first?["message"] as? [String:Any];content=msg?["content"] as? String
+                }
+                guard let result=content?.replacingOccurrences(of:"<think>[\\s\\S]*?</think>",with:"",options:.regularExpression),!result.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,result.utf16.count<=32768 else{throw fail}
+                completion(.success(result))
+            } catch {completion(.failure(fail))}
+        }
     }
 
-    private func requestAiRewrite(input: String, mode: StyleMode, completion: @escaping (Result<String, Error>) -> Void) {
-        let d = sharedDefaults()
-        let endpointStr = d.string(forKey: "virastar_endpoint") ?? defaultEndpoint
-        let backend = d.string(forKey: "virastar_backend") ?? "workersai"
-        let model = d.string(forKey: "virastar_model") ?? defaultModel
-        let cfAccount = d.string(forKey: "virastar_cloudflareAccountId") ?? ""
-        let cfToken = d.string(forKey: "virastar_cloudflareApiToken") ?? ""
-
-        let cleanEndpoint = endpointStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? defaultEndpoint : endpointStr
-        guard let url = URL(string: cleanEndpoint) else {
-            completion(.failure(NSError(domain: "Virastar", code: -1)))
-            return
-        }
-
-        let systemPrompt = mode.instruction + "\nفقط یک نسخهٔ نهایی برگردان؛ هیچ توضیح، مقدمه، گیومه یا مارک‌داون اضافه نکن. اعداد و اسامی را حفظ کن."
-        let userPrompt = "متن زیر را فقط به سبک «\(mode.label)» بازنویسی کن:\n\n\(input)"
-
-        let payload: [String: Any] = [
-            "backend": backend == "gemini" ? "gemini" : "workersai",
-            "model": model.isEmpty ? defaultModel : model,
-            "stream": false,
-            "temperature": 0.3,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userPrompt]
-            ]
-        ]
-
-        var req = URLRequest(url: url, timeoutInterval: 25)
-        req.httpMethod = "POST"
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        if backend == "byo-cloudflare" && !cfAccount.isEmpty && !cfToken.isEmpty {
-            req.setValue(cfAccount, forHTTPHeaderField: "X-CF-Account-Id")
-            req.setValue(cfToken, forHTTPHeaderField: "X-CF-Api-Token")
-        }
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-
-        URLSession.shared.dataTask(with: req) { data, response, error in
-            if let error = error {
-                completion(.failure(error))
-                return
-            }
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = json["choices"] as? [[String: Any]],
-                  let message = choices.first?["message"] as? [String: Any],
-                  let content = message["content"] as? String else {
-                completion(.failure(NSError(domain: "Virastar", code: -2)))
-                return
-            }
-            let cleaned = content
-                .replacingOccurrences(of: "<think>[\\s\\S]*?</think>", with: "", options: .regularExpression)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "«»\"'“” \n\r\t"))
-            if cleaned.isEmpty {
-                completion(.failure(NSError(domain: "Virastar", code: -3)))
-            } else {
-                completion(.success(cleaned))
-            }
-        }.resume()
+    private final class NoRedirect:NSObject,URLSessionTaskDelegate {
+        func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,
+                        newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){completionHandler(nil)}
     }
 
     private func polishPersianOffline(_ input: String) -> String {
-        var text = input
-        text = text.replacingOccurrences(of: "ي", with: "ی")
-        text = text.replacingOccurrences(of: "ك", with: "ک")
-        text = text.replacingOccurrences(of: "ۀ", with: "ه‌ی")
-        text = text.replacingOccurrences(of: "\\bمی ", with: "می\u{200C}", options: .regularExpression)
-        text = text.replacingOccurrences(of: "\\bنمی ", with: "نمی\u{200C}", options: .regularExpression)
-        text = text.replacingOccurrences(of: " ها\\b", with: "\u{200C}ها", options: .regularExpression)
-        text = text.replacingOccurrences(of: " های\\b", with: "\u{200C}های", options: .regularExpression)
-        text = text.replacingOccurrences(of: " تر\\b", with: "\u{200C}تر", options: .regularExpression)
-        text = text.replacingOccurrences(of: " ترین\\b", with: "\u{200C}ترین", options: .regularExpression)
-        text = text.replacingOccurrences(of: " +([،؛:!؟\\.])", with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: "([،؛:!؟])([^ \\n])", with: "$1 $2", options: .regularExpression)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        OfflinePersianNormalizer.normalize(input)
     }
 }

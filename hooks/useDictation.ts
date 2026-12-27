@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import { HOSTED_ENDPOINT, type EngineSettings } from '@/domain/engine'
 import {
   probeWorkerTranscribeSupport,
+  wasOfflineWhisperInstalled,
   transcribeAudioBlob,
   type DictationEngineId,
 } from '@/domain/engines/speech'
@@ -114,6 +115,8 @@ export function useDictation(settings: EngineSettings) {
   const timerRef = useRef<number | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const sessionRef = useRef(0)
+  const nativeSession = useRef<number | null>(null)
+  const operationRef = useRef<AbortController | null>(null)
 
   const onTranscriptRef = useRef<(text: string, isFinal: boolean) => void>(() => {})
   const onEndRef = useRef<() => void>(() => {})
@@ -155,16 +158,29 @@ export function useDictation(settings: EngineSettings) {
     listenerHandlesRef.current = []
   }
 
-  useEffect(() => {
-    return () => {
-      sessionRef.current++
-      clearNativeListeners()
-      nativeRef.current?.stop().catch(() => {})
-      recognitionRef.current?.abort()
-      recognitionRef.current = null
-      cleanupMedia()
+  function cancel() {
+    if (!operationRef.current) return
+    sessionRef.current++
+    operationRef.current.abort()
+    operationRef.current = null
+    const rec = mediaRecorderRef.current
+    if (rec) {
+      rec.onstop = null
+      rec.ondataavailable = null
+      if (rec.state !== 'inactive') { try { rec.stop() } catch { /* already stopped */ } }
     }
-  }, [])
+    chunksRef.current = []
+    clearNativeListeners()
+    if (nativeSession.current !== null) nativeRef.current?.stop().catch(() => {})
+    nativeSession.current = null
+    recognitionRef.current?.abort()
+    recognitionRef.current = null
+    cleanupMedia()
+    setListening(false)
+    setTranscribing(false)
+    setStatusNote(null)
+  }
+  useEffect(() => () => cancel(), [])
 
   async function startAudioCapture(
     session: number,
@@ -184,6 +200,7 @@ export function useDictation(settings: EngineSettings) {
         },
       })
     } catch (err) {
+      if (sessionRef.current !== session) return
       const name = err instanceof DOMException ? err.name : ''
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setError('دسترسی به میکروفون داده نشد. در تنظیمات مرورگر یا گوشی، اجازهٔ میکروفون را روشن کنید.')
@@ -233,20 +250,23 @@ export function useDictation(settings: EngineSettings) {
     }
 
     const mimeType = pickAudioMimeType()
-    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+    let recorder: MediaRecorder
+    try { recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream) }
+    catch { cleanupMedia(); setListening(false); setError('ضبط صدا شروع نشد.'); onEndRef.current(); return }
     mediaRecorderRef.current = recorder
 
     recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data)
+      if (sessionRef.current === session && ev.data && ev.data.size > 0) chunksRef.current.push(ev.data)
     }
 
     recorder.onstop = async () => {
+      if (sessionRef.current !== session) return
       const recordedChunks = chunksRef.current
       chunksRef.current = []
       cleanupMedia()
       setListening(false)
 
-      if (sessionRef.current !== session || recordedChunks.length === 0) {
+      if (recordedChunks.length === 0) {
         onEndRef.current()
         return
       }
@@ -267,12 +287,14 @@ export function useDictation(settings: EngineSettings) {
       try {
         const s = settingsRef.current
         const endpoint =
-          s.backend === 'custom-worker' && s.endpoint?.trim()
-            ? s.endpoint.trim()
+          s.backend === 'custom-worker'
+            ? s.endpoint?.trim() || ''
             : HOSTED_ENDPOINT
         const res = await transcribeAudioBlob(blob, {
           engine,
           endpoint,
+          workerBackend: s.backend,
+          signal: operationRef.current?.signal,
           language: s.dictationLanguage ?? 'fa-IR',
           cloudflareAccountId: s.cloudflareAccountId,
           cloudflareApiToken: s.cloudflareApiToken,
@@ -290,6 +312,7 @@ export function useDictation(settings: EngineSettings) {
           setStatusNote(null)
         }
       } catch (err) {
+        if (sessionRef.current !== session) return
         const msg = err instanceof Error ? err.message : String(err)
         setError(
           `تبدیل گفتار ابری انجام نشد (${msg}). می‌توانید در تنظیمات گفتار، گزینهٔ «گفتار زندهٔ دستگاه» یا «ویسپر آفلاین» را انتخاب کنید.`,
@@ -314,8 +337,8 @@ export function useDictation(settings: EngineSettings) {
       }
     }, 500)
 
-    recorder.start(250)
-    setListening(true)
+    try { recorder.start(250); setListening(true) }
+    catch { cleanupMedia(); setListening(false); setError('ضبط صدا شروع نشد.'); onEndRef.current() }
   }
 
   function startDeviceSpeech(session: number) {
@@ -325,6 +348,7 @@ export function useDictation(settings: EngineSettings) {
 
     const native = nativeRef.current
     if (native) {
+      nativeSession.current = session
       clearNativeListeners()
       const guard =
         (fn: (data: { transcript?: string; isFinal?: boolean; error?: string }) => void) =>
@@ -344,23 +368,25 @@ export function useDictation(settings: EngineSettings) {
             }
           }),
         )
-        .then((h) => listenerHandlesRef.current.push(h))
+        .then((h) => { if (sessionRef.current === session) listenerHandlesRef.current.push(h); else h.remove() }).catch(() => {})
       native
         .addListener(
           'end',
           guard((data) => {
             setListening(false)
+            nativeSession.current = null
             if (data.error) setError(data.error)
             onEndRef.current()
           }),
         )
-        .then((h) => listenerHandlesRef.current.push(h))
+        .then((h) => { if (sessionRef.current === session) listenerHandlesRef.current.push(h); else h.remove() }).catch(() => {})
       native
         .start({ locale })
         .then(() => {
           if (sessionRef.current === session) setListening(true)
         })
         .catch((err: unknown) => {
+          if (sessionRef.current !== session) return
           setListening(false)
           setError(err instanceof Error ? err.message : 'شروع تشخیص گفتار دستگاه ممکن نشد.')
           onEndRef.current()
@@ -370,11 +396,7 @@ export function useDictation(settings: EngineSettings) {
 
     const recognition = createWebRecognition()
     if (!recognition) {
-      // Fall back transparently to Whisper cloud if browser lacks Web Speech API
-      if (hasMediaRecorder()) {
-        void startAudioCapture(session, 'whisper-cloud')
-        return
-      }
+      // Device speech never authorizes sending a recording to a cloud transcriber.
       setError('این مرورگر از تشخیص گفتار پشتیبانی نمی‌کند.')
       onEndRef.current()
       return
@@ -384,10 +406,11 @@ export function useDictation(settings: EngineSettings) {
     recognition.continuous = true
     recognition.interimResults = true
 
-    let finalText = ''
     recognition.onresult = (event) => {
+      if (sessionRef.current !== session) return
+      let finalText = ''
       let interim = ''
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      for (let i = 0; i < event.results.length; i++) {
         const result = event.results[i]
         if (result.isFinal) finalText += result[0].transcript + ' '
         else interim += result[0].transcript
@@ -402,6 +425,7 @@ export function useDictation(settings: EngineSettings) {
     }
 
     recognition.onerror = (event: { error?: string }) => {
+      if (sessionRef.current !== session) return
       const err = event.error || ''
       if (err === 'not-allowed') {
         setError('دسترسی به میکروفون داده نشد. لطفاً در تنظیمات مرورگر اجازه دهید.')
@@ -415,6 +439,7 @@ export function useDictation(settings: EngineSettings) {
     }
 
     recognition.onend = () => {
+      if (sessionRef.current !== session) return
       setListening(false)
       if (recognitionRef.current === recognition) recognitionRef.current = null
       onEndRef.current()
@@ -430,40 +455,55 @@ export function useDictation(settings: EngineSettings) {
   }
 
   const start = (onTranscript: (text: string, isFinal: boolean) => void, onEnd?: () => void) => {
+    cancel()
+    operationRef.current = new AbortController()
     const session = ++sessionRef.current
     onTranscriptRef.current = onTranscript
     onEndRef.current = onEnd ?? (() => {})
 
     const s = settingsRef.current
     const chosenEngine = s.dictationEngine ?? 'auto'
+    if (!['auto','whisper-cloud','device','whisper-offline','gemini-audio','groq-whisper'].includes(chosenEngine)) {
+      setError('روش دیکته شناخته نشد. در تنظیمات روش دیگری انتخاب کنید.'); onEndRef.current(); return
+    }
 
     if (chosenEngine === 'device') {
       startDeviceSpeech(session)
       return
     }
 
+    if (chosenEngine === 'auto' &&
+        (s.engine === 'offline' || s.backend === 'rules' || s.backend === 'local-ollama' || s.localModel)) {
+      if (hasMediaRecorder() && wasOfflineWhisperInstalled()) void startAudioCapture(session, 'whisper-offline')
+      else { setError('برای دیکتهٔ آفلاین، نخست مدل ویسپر را در تنظیمات نصب کنید. صدایی ارسال نشد.'); onEndRef.current() }
+      return
+    }
     if (chosenEngine === 'auto') {
-      // If user has a direct Groq or Gemini key, prefer high-accuracy cloud audio
-      if (hasMediaRecorder() && s.groqApiKey?.trim()) {
+      // Auto follows the selected route, not a key left behind by a previous provider.
+      if (hasMediaRecorder() && s.backend === 'direct-groq' && s.groqApiKey?.trim()) {
         void startAudioCapture(session, 'groq-whisper')
         return
       }
-      if (hasMediaRecorder() && s.geminiApiKey?.trim()) {
+      if (hasMediaRecorder() && s.backend === 'direct-gemini' && s.geminiApiKey?.trim()) {
         void startAudioCapture(session, 'gemini-audio')
         return
       }
+      if (!s.backend || !['workersai','byo-cloudflare','custom-worker','gemini'].includes(s.backend)) {
+        setError('برای دیکته، روش گفتار و کلید همان سرویس را در تنظیمات انتخاب کنید.')
+        onEndRef.current()
+        return
+      }
       const endpoint =
-        s.backend === 'custom-worker' && s.endpoint?.trim() ? s.endpoint.trim() : HOSTED_ENDPOINT
+        s.backend === 'custom-worker' ? s.endpoint?.trim() || '' : HOSTED_ENDPOINT
+      if (!endpoint) { setError('نشانی سرور خصوصی تنظیم نشده است.'); onEndRef.current(); return }
       void probeWorkerTranscribeSupport(endpoint).then((supportsCloudWhisper) => {
         if (sessionRef.current !== session) return
         if (supportsCloudWhisper && hasMediaRecorder()) {
           void startAudioCapture(session, 'whisper-cloud')
         } else if (nativeRef.current !== null || createWebRecognition() !== null) {
           startDeviceSpeech(session)
-        } else if (hasMediaRecorder()) {
-          void startAudioCapture(session, 'whisper-cloud')
         } else {
-          setError('این مرورگر از تشخیص گفتار پشتیبانی نمی‌کند.')
+          setError('این مسیر از دیکته پشتیبانی نمی‌کند؛ در تنظیمات، روش گفتار را انتخاب کنید.')
           onEndRef.current()
         }
       })
@@ -473,7 +513,7 @@ export function useDictation(settings: EngineSettings) {
     if (hasMediaRecorder()) {
       void startAudioCapture(session, chosenEngine)
     } else {
-      startDeviceSpeech(session)
+      setError('ضبط صدا با روش انتخابی در این مرورگر در دسترس نیست.'); onEndRef.current()
     }
   }
 
@@ -525,5 +565,6 @@ export function useDictation(settings: EngineSettings) {
     clearError: () => setError(null),
     start,
     stop,
+    cancel,
   }
 }

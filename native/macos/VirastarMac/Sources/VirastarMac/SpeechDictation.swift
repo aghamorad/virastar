@@ -9,14 +9,16 @@ final class SpeechDictation: ObservableObject {
     @Published var isListening = false
     @Published var errorMessage: String?
 
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fa-IR"))
-    private let audioEngine = AVAudioEngine()
+    private lazy var recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fa-IR"))
+    private lazy var audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var baseText = ""
+    private var sessionID: UUID?
+    private var tapInstalled = false
 
     func toggle(currentText: String, onUpdate: @escaping (String) -> Void) {
-        if isListening {
+        if sessionID != nil {
             stop()
         } else {
             start(currentText: currentText, onUpdate: onUpdate)
@@ -25,28 +27,32 @@ final class SpeechDictation: ObservableObject {
 
     func start(currentText: String, onUpdate: @escaping (String) -> Void) {
         errorMessage = nil
-        guard let recognizer, recognizer.isAvailable else {
-            errorMessage = "تشخیص گفتار فارسی روی این مک در دسترس نیست."
+        guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            errorMessage = "تشخیص گفتار آفلاین فارسی روی این مک در دسترس نیست. صدایی ارسال نشد."
             return
         }
 
-        baseText = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = UUID(); sessionID = id
+        baseText = currentText
 
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.sessionID == id else { return }
                 guard status == .authorized else {
+                    self.sessionID = nil
                     self.errorMessage = "لطفاً دسترسی تشخیص گفتار را در تنظیمات سیستم فعال کنید."
                     return
                 }
-                self.beginSession(recognizer: recognizer, onUpdate: onUpdate)
+                self.beginSession(id: id, recognizer: recognizer, onUpdate: onUpdate)
             }
         }
     }
 
     func stop() {
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        guard sessionID != nil || tapInstalled || isListening || request != nil else { return }
+        sessionID = nil
+        if audioEngine.isRunning { audioEngine.stop() }
+        if tapInstalled { audioEngine.inputNode.removeTap(onBus: 0); tapInstalled = false }
         request?.endAudio()
         task?.cancel()
         request = nil
@@ -54,18 +60,20 @@ final class SpeechDictation: ObservableObject {
         isListening = false
     }
 
-    private func beginSession(recognizer: SFSpeechRecognizer, onUpdate: @escaping (String) -> Void) {
-        stop()
+    private func beginSession(id: UUID, recognizer: SFSpeechRecognizer, onUpdate: @escaping (String) -> Void) {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
+        req.requiresOnDeviceRecognition = true
         self.request = req
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else { errorMessage = "میکروفون در دسترس نیست."; stop(); return }
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             req.append(buffer)
         }
 
+        tapInstalled = true
         audioEngine.prepare()
         do {
             try audioEngine.start()
@@ -78,7 +86,7 @@ final class SpeechDictation: ObservableObject {
         isListening = true
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.sessionID == id else { return }
                 if let result {
                     let spoken = result.bestTranscription.formattedString
                     let combined = self.baseText.isEmpty ? spoken : "\(self.baseText) \(spoken)"

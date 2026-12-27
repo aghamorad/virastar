@@ -46,28 +46,26 @@ export function hasMarkdown(value: string): boolean {
 }
 
 // Corrupted script leaks (Gemma/other models leaking Cyrillic or CJK tokens).
-const CORRUPT_SCRIPT = /[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Devanagari}]/u
-const LATIN_LETTER = /[a-zA-Z]/g
+const OTHER_SCRIPT = /[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Devanagari}]/gu
 
 export function hasForeignLetter(value: string, input = ''): boolean {
-  // Always reject actual foreign script corruption (Russian, Chinese, Japanese, etc.)
-  if (CORRUPT_SCRIPT.test(value)) return true
-
-  // For Latin letters (PDF, CV, URL, Telegram):
-  // If the input already had Latin letters, keeping them is expected.
-  if (LATIN_LETTER.test(input)) return false
-
-  // If input had no Latin, allow short acronyms (up to 15 Latin letters total),
-  // but flag if the model drifted into writing full English sentences.
-  const latinMatches = value.match(LATIN_LETTER)
-  return latinMatches !== null && latinMatches.length > 25
+  const allowed = new Set(input.match(OTHER_SCRIPT) ?? [])
+  if ((value.match(OTHER_SCRIPT) ?? []).some(c => !allowed.has(c))) return true
+  return !/[a-z]/i.test(input) && (value.match(/[a-z]/gi)?.length ?? 0) > 25
 }
 
 function numbersPreserved(input: string, output: string): boolean {
-  const normalizedInput = input.replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
-  const normalizedOutput = output.replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
-  const numbers = normalizedInput.match(/\d+(?:[.,]\d+)?/g) ?? []
-  return numbers.every((number) => normalizedOutput.includes(number))
+  const digits = (s: string) => s.replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-0x6f0))
+    .replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-0x660)).replace(/٫/g,'.').replace(/٬/g,',')
+    .match(/\d+(?:[.,]\d+)*/g) ?? []
+  const counts = new Map<string,number>()
+  for(const n of digits(output)) counts.set(n,(counts.get(n) ?? 0)+1)
+  for(const n of digits(input)) {
+    const available = counts.get(n) ?? 0
+    if(!available) return false
+    counts.set(n, available-1)
+  }
+  return [...counts.values()].every(n=>n===0)
 }
 
 export function looksBroken(out: string, input: string, mode: WritingMode): boolean {
@@ -78,14 +76,15 @@ export function looksBroken(out: string, input: string, mode: WritingMode): bool
 // diagnosable instead of a black box.
 export function brokenReasons(out: string, input: string, mode: WritingMode): string[] {
   const reasons: string[] = []
+  if (!out.trim()) reasons.push('empty')
   if (hasPersian(input) && !hasPersian(out)) reasons.push('no-persian') // drifted to another language
   if (hasForeignLetter(out, input)) reasons.push('foreign-letter') // foreign-script leakage
   if (!numbersPreserved(input, out)) reasons.push('numbers') // factual anchor was dropped
   if (mode.id !== 'tashih' && out.trim() === input.trim()) reasons.push('unchanged') // no rewrite
-  if (PROMPT_ECHO.some((f) => out.includes(f))) reasons.push('prompt-echo') // repeating the system prompt
+  if (PROMPT_ECHO.some((f) => out.includes(f) && !input.includes(f))) reasons.push('prompt-echo') // repeating the system prompt
   
   const matchedPattern = BROKEN_PATTERNS.find(({ re, checkInput }) => {
-    if (!re.test(out)) return false
+    if (!re.test(out) || re.test(input)) return false
     if (checkInput === undefined) return true
     return typeof checkInput === 'string' ? !input.includes(checkInput) : !checkInput.test(input)
   })
@@ -93,74 +92,12 @@ export function brokenReasons(out: string, input: string, mode: WritingMode): st
   return reasons
 }
 
-/**
- * Strips markdown, prompt fence wrappers (««« ... »»»), framing quotes,
- * and detects/deduplicates concatenated alternative versions emitted by models.
- */
-export function cleanOutput(text: string): string {
-  if (!text) return ''
+/** Strip only unmistakable transport wrappers not already present in the
+ * source. A quoted opening followed by narration, a recurring phrase or
+ * Markdown can be the author's text; never shorten on that evidence alone. */
+export function cleanOutput(text: string, input = ''): string {
   let t = text.trim()
-
-  // 1. Strip markdown code fences or prompt delimiter blocks
-  t = t.replace(/^```[a-z]*\n([\s\S]*?)\n```$/g, '$1')
-  t = t.replace(/^«««\s*([\s\S]*?)\s*»»»$/g, '$1')
-
-  // 2. Strip basic markdown formatting
-  t = t
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/\*(.*?)\*/g, '$1')
-    .replace(/^#{1,6}\s*/gm, '')
-    .replace(/^\s*[-*]\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .trim()
-
-  // 3. If the model provided explicit alternatives (e.g. "نسخه ۱: ... نسخه ۲: ...")
-  const optionMatch = t.match(/^(?:نسخه|گزینه|حالت)\s*(?:۱|1|اول)[:\-\s]+([\s\S]+?)(?=\n*(?:نسخه|گزینه|حالت)\s*(?:۲|2|دوم)|$)/)
-  if (optionMatch && optionMatch[1]?.trim()) {
-    t = optionMatch[1].trim()
-  }
-
-  // 4. If the model output a quoted version followed by a duplicate concatenated version:
-  // e.g. «سرور API پاسخ 404 داد»سرور_api پاسخ...
-  const quoteGluedMatch = t.match(/^[«"“]([^»"”]+)[»"”][\s\S]+$/)
-  if (quoteGluedMatch && quoteGluedMatch[1]?.trim().length > 10) {
-    t = quoteGluedMatch[1].trim()
-  }
-
-  // 5. Strip any outer wrapping quotes / guillemets
-  t = t.replace(/^[«"“'»\s]+/, '').replace(/[«"”'»\s]+$/, '').trim()
-
-  // 6. Detect duplicated sentence concatenation (glued seam like "... از کار افتادسرور پاسخ ...")
-  const words = t.split(/\s+/)
-  if (words.length >= 8) {
-    const w0 = words[0].replace(/^[«"“']/, '')
-    const w1 = words[1]?.replace(/^[«"“']/, '')
-    const w2 = words[2]?.replace(/^[«"“']/, '')
-
-    for (let i = 3; i < words.length; i++) {
-      const w = words[i]
-      const idx = w.indexOf(w0)
-      if (idx > 0) {
-        // Glued seam without space (e.g. "افتادسرور")
-        const beforeWord = w.slice(0, idx)
-        const reconstructed = [...words.slice(0, i), beforeWord].join(' ').trim()
-        t = reconstructed + (/[.!?؟،؛]$/.test(reconstructed) ? '' : '.')
-        break
-      } else if (idx === 0 && w1 && words[i + 1] === w1 && (!w2 || words[i + 2] === w2)) {
-        // At least 2-3 consecutive matching words repeating from the start
-        const reconstructed = words.slice(0, i).join(' ').trim()
-        t = reconstructed + (/[.!?؟،؛]$/.test(reconstructed) ? '' : '.')
-        break
-      }
-    }
-  }
-
+  if (!input.trim().startsWith('```')) t = t.replace(/^```(?:text|markdown|plaintext)?\r?\n([\s\S]*?)\r?\n```$/i, '$1')
+  if (!input.trim().startsWith('«««')) t = t.replace(/^«««\s*([\s\S]*?)\s*»»»$/, '$1')
   return t.trim()
-}
-
-// The instruction up to its first hard stop — excludes the Persian semicolons
-// that join clauses inside the first sentence.
-function firstSentence(instruction: string): string {
-  const match = instruction.split(/[.!؟\n]/, 1)[0]
-  return match.length >= 24 ? match : instruction.slice(0, 24)
 }

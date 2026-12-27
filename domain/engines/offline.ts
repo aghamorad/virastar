@@ -4,6 +4,7 @@
 // honest, always-works offline half.
 
 import type { Register, WritingMode } from '../modes'
+import { protectLiterals } from './literals'
 import {
   COLLOQUIAL_TO_STANDARD,
   TO_ACADEMIC,
@@ -31,10 +32,10 @@ export interface OfflineResult {
   notes: string[]
 }
 
-const END_PUNCT = /[.!؟…»"'»]$/
+const END_PUNCT = /[.!?؟…»"'»]$/
 
-function ensureFinalPunctuation(text: string): { text: string; changed: boolean } {
-  if (!text || END_PUNCT.test(text)) return { text, changed: false }
+function ensureFinalPunctuation(text: string, literalTail: (text: string) => boolean): { text: string; changed: boolean } {
+  if (!text || END_PUNCT.test(text) || literalTail(text)) return { text, changed: false }
   return { text: `${text}.`, changed: true }
 }
 
@@ -68,27 +69,29 @@ function weaveConnectors(text: string, connectors: string[]): { text: string; ch
 }
 
 /** Colloquial sentence-openers have no place in formal registers. */
-const INTERJECTION = /^(ای بابا|آخه|بابا|وای|خب|عجب|بیخیال)[،,]?\s*/
+// Require an actual interjection boundary; never strip خبر or بابا as a subject.
+const INTERJECTION = /^(ای بابا|آخه|بابا|وای|خب|عجب|بیخیال)[،,][ \t]*/
 
 function stripColloquialInterjections(text: string): string {
   const sentences = text.split(/(?<=[.!؟…]) +/)
   const out = sentences
     .map((s) => s.replace(INTERJECTION, ''))
     // Drop sentences that became pure punctuation («ای بابا.» → «.»).
-    .filter((s) => /[؀-ۿ]/.test(s))
+    .filter((s) => /[\p{L}\p{N}]/u.test(s) || !/^[\p{P}\s]*$/u.test(s))
   return out.join(' ')
 }
 
-function applyOpeners(text: string, mode: WritingMode): { text: string; changed: number } {
+function applyOpeners(text: string, mode: WritingMode, literals: ReturnType<typeof protectLiterals>): { text: string; changed: number } {
   let out = text
   let changed = 0
   if (mode.opener && !out.startsWith(mode.opener)) {
-    out = `${mode.opener}؛ ${out}`
+    out = `${mode.opener}${literals.startsWithFence(out) ? '؛\n\n' : '؛ '}${out}`
     changed++
   }
   if (mode.closer && !out.endsWith(mode.closer)) {
-    const end = ensureFinalPunctuation(out)
-    out = end.changed ? `${end.text} ${mode.closer}.` : `${out.trim()} ${mode.closer}.`
+    const end = ensureFinalPunctuation(out, literals.endsWithLiteral)
+    const separator = literals.endsWithFence(end.text) ? '\n\n' : ' '
+    out = `${end.text.trim()}${separator}${mode.closer}.`
     changed += end.changed ? 2 : 1
   }
   return { text: out, changed }
@@ -120,7 +123,7 @@ const TO_DIVANI: Record<string, string> = {
 }
 
 const REGISTER_LEXICON: Record<Register, Record<string, string> | null> = {
-  standard: COLLOQUIAL_TO_STANDARD,
+  standard: null,
   formal: STANDARD_AND_FORMAL,
   academic: { ...COLLOQUIAL_TO_STANDARD, ...TO_FORMAL, ...TO_ACADEMIC },
   admin: { ...COLLOQUIAL_TO_STANDARD, ...TO_FORMAL, ...TO_ADMIN },
@@ -138,9 +141,14 @@ const REGISTER_LEXICON: Record<Register, Record<string, string> | null> = {
 export function editOffline(input: string, mode: WritingMode): OfflineResult {
   const notes: string[] = []
   const before = input
-  let text = normalizeChars(input)
+  const body = input.trim()
+  const leadingLength = input.length - input.trimStart().length
+  const leading = input.slice(0, leadingLength)
+  const trailing = input.slice(leadingLength + body.length)
+  const literals = protectLiterals(body)
+  let text = normalizeChars(literals.text)
   if (!hasPersian(text)) {
-    return { output: text.trim(), changed: 0, notes: ['متن فارسی پیدا نکردم؛ اصلاح نشد.'] }
+    return { output: input, changed: 0, notes: ['متن فارسی قابل ویرایش بیرون از نقل‌قول‌ها و کدها پیدا نشد؛ تغییری نکرد.'] }
   }
 
   const znwjText = fixZWNJ(text)
@@ -181,7 +189,7 @@ export function editOffline(input: string, mode: WritingMode): OfflineResult {
   }
 
   if (mode.opener || mode.closer) {
-    const wrapped = applyOpeners(text, mode)
+    const wrapped = applyOpeners(text, mode, literals)
     text = wrapped.text
   }
 
@@ -189,9 +197,9 @@ export function editOffline(input: string, mode: WritingMode): OfflineResult {
   // pass so their outputs come out in the modern form too.
   text = fixZWNJ(text)
   const spaced = fixSpacing(text)
-  const ended = ensureFinalPunctuation(spaced)
+  const ended = ensureFinalPunctuation(spaced, literals.endsWithLiteral)
   if (ended.changed) notes.push('نشانه‌گذاری کامل شد.')
-  text = ended.text
+  text = leading + literals.restore(ended.text) + trailing
 
   // How much actually moved: count real token differences, capped.
   const changed =

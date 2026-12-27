@@ -33,6 +33,16 @@ import java.util.List;
 )
 public class VirastarSpeechPlugin extends Plugin {
     private SpeechRecognizer speechRecognizer;
+    private final java.util.concurrent.atomic.AtomicLong generation=new java.util.concurrent.atomic.AtomicLong();
+    private volatile PluginCall pendingPermission;
+    private void invalidate(){
+        generation.incrementAndGet();
+        PluginCall previous=pendingPermission;pendingPermission=null;if(previous!=null)previous.reject("درخواست گفتار متوقف شد.");
+        teardownOnMain();
+    }
+    @Override protected void handleOnStop(){super.handleOnStop();getBridge().executeOnMainThread(this::invalidate);}
+    @Override protected void handleOnDestroy(){super.handleOnDestroy();getBridge().executeOnMainThread(this::invalidate);}
+
 
     @PluginMethod
     public void isSupported(PluginCall call) {
@@ -43,30 +53,39 @@ public class VirastarSpeechPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
+        getBridge().executeOnMainThread(()->{
+        invalidate();
         if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
             call.reject("سرویس تشخیص گفتار روی این دستگاه فعال نیست");
             return;
         }
         if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
+            pendingPermission=call;
             requestPermissionForAlias("recordAudio", call, "permissionCallback");
             return;
         }
-        beginListening(call);
+        beginListening(call,generation.get());
+        });
     }
 
     @PermissionCallback
     private void permissionCallback(PluginCall call) {
+        getBridge().executeOnMainThread(()->{
+        if(call!=pendingPermission)return;
+        pendingPermission=null;
         if (getPermissionState("recordAudio") == PermissionState.GRANTED) {
-            beginListening(call);
+            beginListening(call,generation.get());
         } else {
             call.reject("دسترسی به میکروفون داده نشد");
         }
+        });
     }
 
-    private void beginListening(final PluginCall call) {
+    private void beginListening(final PluginCall call,final long sessionGeneration) {
         final String locale = call.getString("locale", "fa-IR");
         getBridge().executeOnMainThread(() -> {
+            if(sessionGeneration!=generation.get()){call.reject("درخواست گفتار متوقف شد.");return;}
             teardownOnMain();
             try {
                 final SpeechRecognizer recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
@@ -80,6 +99,7 @@ public class VirastarSpeechPlugin extends Plugin {
 
                     @Override
                     public void onError(int error) {
+                        if(sessionGeneration!=generation.get()||recognizer!=speechRecognizer)return;
                         String msg = error == SpeechRecognizer.ERROR_NO_MATCH
                                 || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                                 ? "صدایی شنیده نشد؛ دوباره امتحان کنید."
@@ -93,6 +113,7 @@ public class VirastarSpeechPlugin extends Plugin {
 
                     @Override
                     public void onResults(Bundle results) {
+                        if(sessionGeneration!=generation.get()||recognizer!=speechRecognizer)return;
                         List<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
                         if (!text.isEmpty()) {
@@ -104,6 +125,7 @@ public class VirastarSpeechPlugin extends Plugin {
 
                     @Override
                     public void onPartialResults(Bundle partialResults) {
+                        if(sessionGeneration!=generation.get()||recognizer!=speechRecognizer)return;
                         List<String> matches = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
                         if (!text.isEmpty()) {
@@ -122,7 +144,7 @@ public class VirastarSpeechPlugin extends Plugin {
                 recognizer.startListening(intent);
                 call.resolve();
             } catch (Exception e) {
-                call.reject("شروع تشخیص گفتار ناموفق بود");
+                invalidate();call.reject("شروع تشخیص گفتار ناموفق بود");
             }
         });
     }
@@ -130,12 +152,7 @@ public class VirastarSpeechPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         getBridge().executeOnMainThread(() -> {
-            if (speechRecognizer != null) {
-                try {
-                    speechRecognizer.stopListening();
-                } catch (Exception ignored) {}
-            }
-            teardownOnMain();
+            invalidate();
             notifyListeners("end", new JSObject().put("error", ""));
             call.resolve();
         });

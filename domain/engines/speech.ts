@@ -4,6 +4,8 @@
 // 3. Direct Groq Whisper Large v3 Turbo (ultra-fast free tier)
 // 4. 100% Offline In-Browser Whisper Small (`onnx-community/whisper-small` via transformers.js)
 
+import { workerURL } from './endpoints'
+
 export type DictationEngineId =
   | 'auto'
   | 'whisper-cloud'
@@ -42,6 +44,8 @@ export async function probeWorkerTranscribeSupport(endpoint: string): Promise<bo
 
 export interface TranscribeOptions {
   engine: DictationEngineId
+  workerBackend?: string
+  signal?: AbortSignal
   endpoint: string
   language?: 'fa-IR' | 'fa-en'
   cloudflareAccountId?: string
@@ -114,12 +118,12 @@ function whisperOverallProgress(): number {
   return total === 0 ? 0 : Math.min(99, Math.round((loaded / total) * 100))
 }
 
-async function ensureOfflineWhisper(): Promise<AsrPipeline> {
+async function ensureOfflineWhisper(allowDownload = false): Promise<AsrPipeline> {
   if (asrPromise) return asrPromise
   whisperFileProgress.clear()
   asrPromise = (async () => {
     const transformers = await import('@huggingface/transformers')
-    transformers.env.allowLocalModels = false
+    transformers.env.allowLocalModels = true
     transformers.env.useBrowserCache = true
 
     const progress_callback = (info: { status: string; file?: string; loaded?: number; total?: number }) => {
@@ -140,6 +144,7 @@ async function ensureOfflineWhisper(): Promise<AsrPipeline> {
     for (const device of ['webgpu', 'wasm'] as const) {
       try {
         const pipe = (await transformers.pipeline('automatic-speech-recognition', OFFLINE_WHISPER_REPO, {
+          local_files_only: !allowDownload,
           dtype: {
             encoder_model: device === 'webgpu' ? 'fp16' : 'q8',
             decoder_model_merged: 'q4',
@@ -175,7 +180,7 @@ export async function downloadOfflineWhisper(): Promise<void> {
   if (whisperStatus.state === 'downloading') return
   setWhisperStatus({ state: 'downloading', progress: 0 })
   try {
-    await ensureOfflineWhisper()
+    await ensureOfflineWhisper(true)
   } catch {
     /* status has error */
   }
@@ -240,35 +245,34 @@ async function decodeBlobTo16kMono(blob: Blob): Promise<Float32Array> {
 }
 
 async function transcribeWithWorker(blob: Blob, opts: TranscribeOptions): Promise<TranscribeResult> {
-  const base = opts.endpoint.replace(/\/+$/, '')
-  const url = `${base}/transcribe`
-  const audioBase64 = await blobToBase64(blob)
+  const backend = opts.workerBackend === 'custom-worker' || opts.workerBackend === 'byo-cloudflare'
+    ? opts.workerBackend : 'workersai'
+  const url = workerURL(opts.endpoint, backend) + '/transcribe'
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (opts.cloudflareAccountId?.trim() && opts.cloudflareApiToken?.trim()) {
+  if (backend === 'byo-cloudflare') {
+    if (!opts.cloudflareAccountId?.trim() || !opts.cloudflareApiToken?.trim())
+      throw new Error('مشخصات حساب کلودفلر کامل نیست.')
     headers['X-CF-Account-Id'] = opts.cloudflareAccountId.trim()
     headers['X-CF-Api-Token'] = opts.cloudflareApiToken.trim()
   }
-  if (opts.geminiApiKey?.trim()) {
-    headers['X-Gemini-Key'] = opts.geminiApiKey.trim()
-  }
-
+  const audioBase64 = await blobToBase64(blob)
+  opts.signal?.throwIfAborted()
   const res = await fetch(url, {
-    method: 'POST',
+    method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: opts.signal,
     headers,
     body: JSON.stringify({
       audioBase64,
       mimeType: blob.type || 'audio/webm',
-      language: opts.language === 'fa-en' ? 'fa' : 'fa',
-      provider: opts.engine === 'gemini-audio' ? 'gemini' : 'whisper',
+      language: 'fa',
+      provider: 'whisper',
       prompt: 'متن فارسی استاندارد با املای صحیح، نیم‌فاصله و نشانه‌گذاری دقیق.',
     }),
   })
   if (!res.ok) {
-    const detail = await res.text().catch(() => '')
-    throw new Error(`خطای سرور گفتار (${res.status}): ${detail.slice(0, 140)}`)
+    throw new Error(`خطای سرور گفتار (${res.status})`)
   }
   const data = (await res.json()) as { text?: string; provider?: string; model?: string; error?: string }
-  if (data.error) throw new Error(data.error)
+  if (data.error || typeof data.text !== 'string') throw new Error('پاسخ سرور گفتار معتبر نیست.')
   return {
     text: (data.text ?? '').trim(),
     provider: data.provider || 'workersai-whisper',
@@ -280,14 +284,16 @@ async function transcribeWithGeminiDirect(
   blob: Blob,
   apiKey: string,
   language: 'fa-IR' | 'fa-en',
+  signal?: AbortSignal,
 ): Promise<TranscribeResult> {
   const audioBase64 = await blobToBase64(blob)
   const mimeType = (blob.type || 'audio/webm').split(';')[0]
   const langHint = language === 'fa-en' ? 'فارسی (و اصطلاحات انگلیسی گفته‌شده)' : 'فارسی استاندارد'
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`
+  signal?.throwIfAborted()
   const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal,
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey.trim() },
     body: JSON.stringify({
       contents: [
         {
@@ -307,13 +313,16 @@ async function transcribeWithGeminiDirect(
     throw new Error(`خطای تبدیل گفتار گوگل جمینی (${res.status})`)
   }
   const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+    candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
   }
-  const text = (data.candidates?.[0]?.content?.parts?.[0]?.text ?? '').trim()
+  const candidate = data.candidates?.[0]
+  const parts = candidate?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string')
+  if (!parts?.length || (candidate?.finishReason && candidate.finishReason !== 'STOP')) throw new Error('پاسخ گفتار جمینی کامل نیست.')
+  const text = parts.map(p => p.text).join('').trim()
   return { text, provider: 'gemini-audio', model: 'gemini-2.5-flash' }
 }
 
-async function transcribeWithGroqWhisper(blob: Blob, apiKey: string): Promise<TranscribeResult> {
+async function transcribeWithGroqWhisper(blob: Blob, apiKey: string, signal?: AbortSignal): Promise<TranscribeResult> {
   const form = new FormData()
   const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm'
   form.append('file', blob, `voice.${ext}`)
@@ -323,6 +332,7 @@ async function transcribeWithGroqWhisper(blob: Blob, apiKey: string): Promise<Tr
 
   const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST',
+    credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal,
     headers: { Authorization: `Bearer ${apiKey.trim()}` },
     body: form,
   })
@@ -330,6 +340,7 @@ async function transcribeWithGroqWhisper(blob: Blob, apiKey: string): Promise<Tr
     throw new Error(`خطای Groq Whisper (${res.status})`)
   }
   const data = (await res.json()) as { text?: string }
+  if (typeof data.text !== 'string') throw new Error('پاسخ گفتار Groq معتبر نیست.')
   return {
     text: (data.text ?? '').trim(),
     provider: 'groq-whisper',
@@ -341,7 +352,9 @@ export async function transcribeAudioBlob(
   blob: Blob,
   opts: TranscribeOptions,
 ): Promise<TranscribeResult> {
+  opts.signal?.throwIfAborted()
   if (opts.engine === 'whisper-offline') {
+    if (!wasOfflineWhisperInstalled() && whisperStatus.state !== 'ready') throw new Error('ابتدا مدل ویسپر را دانلود کنید.')
     const pipe = await ensureOfflineWhisper()
     const samples = await decodeBlobTo16kMono(blob)
     const out = await pipe(samples, {
@@ -351,16 +364,22 @@ export async function transcribeAudioBlob(
       stride_length_s: 5,
     })
     const text = (Array.isArray(out) ? out[0]?.text : out?.text) ?? ''
+    opts.signal?.throwIfAborted()
     return { text: text.trim(), provider: 'whisper-offline', model: OFFLINE_WHISPER_REPO }
   }
 
-  if (opts.engine === 'groq-whisper' && opts.groqApiKey?.trim()) {
-    return transcribeWithGroqWhisper(blob, opts.groqApiKey)
-  }
-
-  if (opts.engine === 'gemini-audio' && opts.geminiApiKey?.trim()) {
-    return transcribeWithGeminiDirect(blob, opts.geminiApiKey, opts.language ?? 'fa-IR')
-  }
-
-  return transcribeWithWorker(blob, opts)
+  let result: TranscribeResult
+  const deadline = AbortSignal.timeout(90_000)
+  const signal = opts.signal ? AbortSignal.any([opts.signal,deadline]) : deadline
+  if (opts.engine === 'groq-whisper') {
+    if (!opts.groqApiKey?.trim()) throw new Error('کلید Groq وارد نشده است.')
+    result = await transcribeWithGroqWhisper(blob,opts.groqApiKey,signal)
+  } else if (opts.engine === 'gemini-audio') {
+    if (!opts.geminiApiKey?.trim()) throw new Error('کلید جمینی وارد نشده است.')
+    result = await transcribeWithGeminiDirect(blob,opts.geminiApiKey,opts.language ?? 'fa-IR',signal)
+  } else if (opts.engine === 'whisper-cloud') {
+    result = await transcribeWithWorker(blob,{...opts,signal})
+  } else throw new Error('موتور گفتار انتخاب‌شده برای بارگذاری فایل صوتی نیست.')
+  signal.throwIfAborted()
+  return result
 }

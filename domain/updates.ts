@@ -1,30 +1,13 @@
-/**
- * In-app self-update engine for ویراستار (75-Year-Old Rule).
- *
- * Quietly checks GitHub Releases after paint. When a newer release exists:
- *  - Android app (Capacitor): downloads `virastar.apk` in-app via native
- *    `VirastarUpdater` plugin, verifies SHA-256 when published, and launches
- *    Android's native package installer directly (zero GitHub browser detour).
- *  - Web / PWA: refreshes the Service Worker and reloads cleanly in-app.
- *  - iOS sideloaded IPA: opens the 1-tap SideStore source URL (`sidestore.json`),
- *    since iOS strictly forbids apps from replacing their own binary.
- */
-
-import pkg from '../package.json'
+/** Update metadata is a discovery hint, never a download instruction. Browser
+ * deployments, sideloaded mobile apps and the extension have separate lifecycles. */
+import pkg from '../package.json' with { type: 'json' }
 
 export const APP_VERSION: string = pkg.version
-
 export const REPO = 'aghamorad/virastar'
 export const RELEASES = `https://github.com/${REPO}/releases`
 export const DOWNLOAD = `${RELEASES}/latest`
-export const SIDESTORE_SOURCE_URL =
-  `https://raw.githubusercontent.com/${REPO}/main/sidestore.json`
-export const SIDESTORE_INSTALL_URL =
-  `sidestore://source?url=${encodeURIComponent(SIDESTORE_SOURCE_URL)}`
-
-const TIMEOUT = 9000
-const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹'
-
+const stable = /^(?:v)?(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/
+const normalized = (s: unknown) => typeof s === 'string' && stable.test(s) ? s.replace(/^v/, '') : ''
 export interface ReleaseUpdateInfo {
   version: string
   releaseUrl: string
@@ -32,264 +15,119 @@ export interface ReleaseUpdateInfo {
   assetName: string
   checksumsUrl: string
 }
-
-export interface InstallUpdateResult {
-  ok: boolean
-  message: string
-  needsPermission?: boolean
-}
-
-export function faVersion(version: string): string {
-  return version.replace(/\d/g, (digit) => FA_DIGITS[Number(digit)])
-}
-
-export function parts(version: string): number[] {
-  return String(version)
-    .trim()
-    .replace(/^v/i, '')
-    .split('.')
-    .map((piece) => {
-      const digits = piece.replace(/\D/g, '')
-      return digits ? Number(digits) : 0
-    })
-}
-
+export interface InstallUpdateResult { ok: boolean; message: string; needsPermission?: boolean }
+export function faVersion(v: string): string { return v.replace(/\d/g, d=>'۰۱۲۳۴۵۶۷۸۹'[+d]) }
+export function parts(v: string): number[] { const s=normalized(v); return s ? s.split('.').map(Number) : [] }
 export function isNewer(candidate: string, mine: string): boolean {
-  const a = parts(candidate)
-  const b = parts(mine)
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const x = a[i] ?? 0
-    const y = b[i] ?? 0
-    if (x !== y) return x > y
-  }
+  const a=parts(candidate),b=parts(mine)
+  if (!a.length || !b.length) return false
+  for (let i=0;i<3;i++) if (a[i]!==b[i]) return a[i]>b[i]
   return false
 }
-
-export function detectRuntimePlatform(): 'android' | 'ios' | 'web' {
-  if (typeof window === 'undefined') return 'web'
-  const cap = (window as unknown as {
-    Capacitor?: { getPlatform?: () => string; isNativePlatform?: () => boolean }
+type MobilePlugin = { downloadAndInstall(opts: {apkUrl:string; assetName:string; checksumsUrl:string}): Promise<InstallUpdateResult> }
+function capacitor() {
+  return typeof window === 'undefined' ? undefined : (window as unknown as {
+    Capacitor?:{isNativePlatform?(): boolean; getPlatform?(): string; Plugins?:{VirastarUpdater?: MobilePlugin}}
   }).Capacitor
-  if (cap?.isNativePlatform?.()) {
-    const p = cap.getPlatform?.()
-    if (p === 'android') return 'android'
-    if (p === 'ios') return 'ios'
-  }
-  return 'web'
 }
-
-export async function latestReleaseInfoViaRedirect(): Promise<ReleaseUpdateInfo | null> {
+export function detectRuntimePlatform(): 'android'|'ios'|'web' {
+  const c=capacitor(), p=c?.isNativePlatform?.() && c.getPlatform?.()
+  return p==='ios'||p==='android'?p:'web'
+}
+const tagUrl = (v:string) => `${RELEASES}/tag/v${v}`
+const assetUrl = (v:string,n:string) => `${RELEASES}/download/v${v}/${n}`
+const basePath = () => (process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/+$/,'')
+const request = (url:string,opts:RequestInit={})=>fetch(url,{
+  cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal:AbortSignal.timeout(9000), ...opts,
+})
+function info(v:string,android=false):ReleaseUpdateInfo {
+  return {version:v,releaseUrl:tagUrl(v),assetName:'virastar.apk',
+    apkUrl:android?assetUrl(v,'virastar.apk'):'',checksumsUrl:android?assetUrl(v,'SHA256SUMS.txt'):''}
+}
+function validAndroid(i:ReleaseUpdateInfo) {
+  return i.assetName==='virastar.apk' && i.apkUrl===assetUrl(i.version,'virastar.apk') && i.checksumsUrl===assetUrl(i.version,'SHA256SUMS.txt')
+}
+// The web app can reload only its own deployment, not a GitHub release that
+// may have been published while Pages is still building.
+async function webManifest() {
+  const r=await request(`${basePath()}/version.json`)
+  if (!r.ok) return null
+  const d=await r.json(), v=normalized(d?.version)
+  return v && (!d.tag || d.tag==='v'+v) && d.releaseUrl===tagUrl(v) ? info(v) : null
+}
+export async function latestReleaseInfoViaRedirect():Promise<ReleaseUpdateInfo|null> {
   try {
-    const res = await fetch(`https://github.com/${REPO}/releases/latest`, {
-      method: 'HEAD',
-      redirect: 'follow',
-      cache: 'no-store',
-    })
-    const finalUrl = res.url || ''
-    const idx = finalUrl.indexOf('/releases/tag/')
-    if (idx < 0) return null
-    const rawTag = finalUrl.slice(idx + '/releases/tag/'.length).split('?')[0].replace(/\/+$/, '')
-    const version = rawTag.replace(/^v/i, '')
-    if (!version) return null
-    const sumsUrl = `https://github.com/${REPO}/releases/download/${rawTag}/SHA256SUMS.txt`
-    const sumsResp = await fetch(sumsUrl, { cache: 'no-store' })
-    if (!sumsResp.ok) return null
-    const sumsText = await sumsResp.text()
-    let apkUrl = ''
-    let assetName = 'virastar.apk'
-    for (const line of sumsText.split('\n')) {
-      const parts = line.trim().split(/\s+/)
-      if (parts.length < 2) continue
-      const name = parts[parts.length - 1].replace(/^\*/, '')
-      if (name.toLowerCase().endsWith('.apk')) {
-        assetName = name
-        apkUrl = `https://github.com/${REPO}/releases/download/${rawTag}/${name}`
-        break
-      }
+    const r=await request(DOWNLOAD,{method:'HEAD',redirect:'follow'})
+    if (!r.ok) return null
+    const v=normalized(r.url.split('/').pop())
+    if (!v || r.url!==tagUrl(v)) return null
+    if (detectRuntimePlatform()==='android') {
+      // Only a listed artifact and its checksum are sufficient for Android.
+      // An HTML redirect alone provides neither. Retry API discovery later.
+      return null
     }
-    return {
-      version,
-      releaseUrl: finalUrl,
-      apkUrl,
-      assetName,
-      checksumsUrl: sumsUrl,
-      notes: '',
-    }
-  } catch {
-    return null
-  }
+    return info(v)
+  } catch { return null }
 }
-
-export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo | null> {
-  // Same-origin version.json avoids browser CORS and GitHub's 60 req/hr API limit.
-  if (typeof window !== 'undefined' && typeof fetch === 'function') {
-    try {
-      const localResp = await fetch('/version.json', { cache: 'no-store' })
-      if (localResp.ok) {
-        const localData = await localResp.json()
-        const localVer = String(localData?.version ?? localData?.tag ?? '').trim().replace(/^v/i, '')
-        if (localVer) {
-          return {
-            version: localVer,
-            releaseUrl: String(localData?.releaseUrl ?? DOWNLOAD),
-            apkUrl: String(localData?.apkUrl ?? ''),
-            assetName: String(localData?.assetName ?? 'virastar.apk'),
-            checksumsUrl: String(localData?.checksumsUrl ?? ''),
-            notes: '',
-          }
-        }
-      }
-    } catch {
-      /* fall through to GitHub */
-    }
-  }
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUT)
+export async function latestReleaseInfo(): Promise<ReleaseUpdateInfo|null> {
   try {
-    const response = await fetch(
-      `https://api.github.com/repos/${REPO}/releases/latest`,
-      {
-        headers: { Accept: 'application/vnd.github+json' },
-        signal: controller.signal,
-        cache: 'no-store',
-      },
-    )
-    if (!response.ok) {
-      return await latestReleaseInfoViaRedirect()
+    const p=detectRuntimePlatform()
+    if (p==='web') return typeof window==='undefined' ? null : await webManifest()
+    const r=await request(`https://api.github.com/repos/${REPO}/releases/latest`,{headers:{Accept:'application/vnd.github+json'}})
+    if (!r.ok) return p==='ios' ? await latestReleaseInfoViaRedirect() : null
+    const d=await r.json(),v=normalized(d?.tag_name)
+    if (!v || d.tag_name!=='v'+v || d.draft || d.prerelease || d.html_url!==tagUrl(v)) return null
+    if (p==='android') {
+      if (!Array.isArray(d.assets) || !['virastar.apk','SHA256SUMS.txt'].every(name=>{
+        const matches=d.assets.filter((a:{name?:unknown}|null)=>a?.name===name)
+        return matches.length===1 && matches[0].browser_download_url===assetUrl(v,name)
+      })) return null
     }
-    const payload = await response.json()
-    const version = String(payload?.tag_name ?? '')
-      .trim()
-      .replace(/^v/i, '')
-    if (!version) return null
-
-    const assets: Array<{ name?: string; browser_download_url?: string }> =
-      Array.isArray(payload?.assets) ? payload.assets : []
-    let apkUrl = ''
-    let assetName = 'virastar.apk'
-    let checksumsUrl = ''
-    for (const a of assets) {
-      const name = String(a?.name ?? '')
-      const dl = String(a?.browser_download_url ?? '')
-      if (!name || !dl) continue
-      const low = name.toLowerCase()
-      if (low === 'sha256sums.txt' || low === 'checksums.txt') {
-        checksumsUrl = dl
-      } else if (low.endsWith('.apk')) {
-        apkUrl = dl
-        assetName = name
-      }
-    }
-
-    return {
-      version,
-      releaseUrl: String(payload?.html_url ?? DOWNLOAD),
-      apkUrl,
-      assetName,
-      checksumsUrl,
-    }
-  } catch {
-    return null
-  } finally {
-    clearTimeout(timer)
-  }
+    return info(v,p==='android')
+  } catch {return null}
 }
-
-export async function latest(): Promise<string> {
-  const info = await latestReleaseInfo()
-  return info?.version ?? ''
+export async function latest(): Promise<string> { return (await latestReleaseInfo())?.version ?? '' }
+export async function newerThanMine(mine=APP_VERSION) { const v=await latest(); return isNewer(v,mine)?v:'' }
+let inflight: Promise<ReleaseUpdateInfo|null>|undefined
+export function pendingUpdateInfo():Promise<ReleaseUpdateInfo|null> {
+  // Coalesce concurrent checks, but don't cache network failure until next launch.
+  return inflight ??= latestReleaseInfo().then(i=>i&&isNewer(i.version,APP_VERSION)?i:null).finally(()=>{inflight=undefined})
 }
-
-export async function newerThanMine(mine: string = APP_VERSION): Promise<string> {
-  const found = await latest()
-  return found && isNewer(found, mine) ? found : ''
-}
-
-let pendingInfoPromise: Promise<ReleaseUpdateInfo | null> | null = null
-
-export function pendingUpdateInfo(): Promise<ReleaseUpdateInfo | null> {
-  if (!pendingInfoPromise) {
-    pendingInfoPromise = latestReleaseInfo().then((info) =>
-      info && isNewer(info.version, APP_VERSION) ? info : null,
-    )
-  }
-  return pendingInfoPromise
-}
-
-export function pendingUpdate(): Promise<string> {
-  return pendingUpdateInfo().then((info) => info?.version ?? '')
-}
-
-export async function installInAppUpdate(
-  info: ReleaseUpdateInfo,
-): Promise<InstallUpdateResult> {
-  const platform = detectRuntimePlatform()
-
-  if (platform === 'android') {
-    const cap = (window as unknown as {
-      Capacitor?: {
-        Plugins?: {
-          VirastarUpdater?: {
-            downloadAndInstall: (opts: {
-              apkUrl: string
-              checksumsUrl?: string
-              assetName?: string
-            }) => Promise<{ ok?: boolean; needsPermission?: boolean; message?: string }>
-          }
-        }
-      }
-    }).Capacitor
-    const plugin = cap?.Plugins?.VirastarUpdater
-    if (plugin && info.apkUrl) {
-      try {
-        const res = await plugin.downloadAndInstall({
-          apkUrl: info.apkUrl,
-          checksumsUrl: info.checksumsUrl,
-          assetName: info.assetName,
-        })
-        return {
-          ok: Boolean(res?.ok),
-          needsPermission: Boolean(res?.needsPermission),
-          message:
-            res?.message ||
-            'پنجرهٔ نصب نسخهٔ جدید باز شد؛ برای تکمیل، «نصب» را بزنید.',
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          message:
-            err instanceof Error
-              ? err.message
-              : 'دریافت نسخهٔ جدید انجام نشد. اتصال اینترنت را بررسی کنید.',
-        }
-      }
-    }
-  }
-
-  if (platform === 'ios') {
-    // iOS sandboxing forbids apps from replacing their own binary; SideStore
-    // handles 1-tap refresh from sidestore.json without opening GitHub.
-    window.location.href = SIDESTORE_INSTALL_URL
-    return {
-      ok: true,
-      message:
-        'در حال باز کردن SideStore برای به‌روزرسانی خودکار ویراستار… (اگر SideStore نصب نیست، از فایل IPA جدید استفاده کنید.)',
-    }
-  }
-
-  // Web / PWA: update Service Worker + clear stale caches and reload in place.
+export async function pendingUpdate() {return (await pendingUpdateInfo())?.version ?? ''}
+const failed=(message:string):InstallUpdateResult=>({ok:false,message})
+export async function installInAppUpdate(i:ReleaseUpdateInfo):Promise<InstallUpdateResult> {
   try {
+    if (!i || !isNewer(i.version,APP_VERSION) || i.releaseUrl!==tagUrl(i.version)) return failed('اطلاعات نسخه معتبر نیست.')
+    const p=detectRuntimePlatform()
+    if (p==='android') {
+      const plugin=capacitor()?.Plugins?.VirastarUpdater
+      if (!plugin || !validAndroid(i)) return failed('فایل نصب و فهرست رسمی بررسی آن لازم است.')
+      const result=await plugin.downloadAndInstall({apkUrl:i.apkUrl,assetName:i.assetName,checksumsUrl:i.checksumsUrl})
+      return {ok:result.ok===true,needsPermission:result.needsPermission===true,
+        message:result.message || (result.ok?'برای تکمیل نصب، پنجرهٔ اندروید را بررسی کنید.':'نصب انجام نشد.')}
+    }
+    if (p==='ios') {
+      const source=`https://raw.githubusercontent.com/${REPO}/v${i.version}/sidestore.json`
+      const r=await request(source)
+      if (!r.ok) return failed('فهرست تأییدشدهٔ SideStore برای این نسخه پیدا نشد.')
+      const d=await r.json(),app=d?.apps?.[0]
+      if (d?.identifier!=='com.aghamorad.virastar.source' || d.apps.length!==1 ||
+          app?.bundleIdentifier!=='com.aghamorad.virastar' || app.version!==i.version ||
+          app.downloadURL!==assetUrl(i.version,'virastar.ipa') ||
+          app.versions?.[0]?.version!==i.version || app.versions[0].downloadURL!==app.downloadURL)
+        return failed('نسخهٔ فهرست SideStore با نسخهٔ انتخاب‌شده یکی نیست.')
+      window.location.href='sidestore://source?url='+encodeURIComponent(source)
+      return {ok:true,message:'درخواست باز کردن SideStore فرستاده شد؛ نصب را آنجا بررسی کنید.'}
+    }
+    if ((await webManifest())?.version!==i.version) return failed('این نسخه هنوز روی وب‌سایت آماده نیست؛ دوباره امتحان کنید.')
     if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations()
-      await Promise.all(regs.map((r) => r.update().catch(() => undefined)))
+      const scope=new URL(basePath()+'/',window.location.origin).href
+      const registration=await navigator.serviceWorker.getRegistration(scope)
+      // GitHub Pages origins may host unrelated projects. Do not refresh a
+      // covering parent registration or enumerate/delete origin-wide CacheStorage.
+      if (registration?.scope===scope) await registration.update()
     }
-    if ('caches' in window) {
-      const keys = await caches.keys()
-      await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)))
-    }
-  } catch {
-    // Reload cleanly regardless
-  }
-  window.location.reload()
-  return { ok: true, message: 'در حال تازه‌سازی به نسخهٔ جدید ویراستار…' }
+    window.location.reload()
+    return {ok:true,message:'درخواست تازه‌سازی ویراستار فرستاده شد.'}
+  } catch {return failed('به‌روزرسانی انجام نشد. اتصال را بررسی و دوباره امتحان کنید.')}
 }

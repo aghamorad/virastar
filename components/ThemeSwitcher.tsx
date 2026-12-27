@@ -1,22 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { THEME_STORAGE_KEY, normalizeThemeId } from '@/domain/themes'
+import { applyTheme, useActiveTheme } from '@/hooks/useActiveTheme'
 
 export function ThemeSwitcher({ compact = false }: { compact?: boolean }) {
-  const [theme, setTheme] = useState<'light' | 'dark'>('light')
-
-  useEffect(() => {
-    const saved = normalizeThemeId(localStorage.getItem(THEME_STORAGE_KEY))
-    setTheme(saved)
-    document.documentElement.setAttribute('data-theme', saved)
-  }, [])
-
+  const theme = useActiveTheme()
   function toggle() {
-    const next: 'light' | 'dark' = theme === 'dark' ? 'light' : 'dark'
-    setTheme(next)
-    localStorage.setItem(THEME_STORAGE_KEY, next)
-    document.documentElement.setAttribute('data-theme', next)
+    const next = theme === 'dark' ? 'light' : 'dark'
+    applyTheme(next)
     window.dispatchEvent(new CustomEvent('virastar-theme-change', { detail: next }))
   }
 

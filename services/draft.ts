@@ -19,7 +19,8 @@ export function saveDraft(d: Draft) {
 export function readDraft(): Draft | null {
   try {
     const raw = localStorage.getItem(KEY)
-    return raw ? (JSON.parse(raw) as Draft) : null
+    const value = raw && JSON.parse(raw)
+    return value && typeof value.input === 'string' && typeof value.modeId === 'string' ? value : null
   } catch {
     return null
   }

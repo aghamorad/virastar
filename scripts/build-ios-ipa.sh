@@ -1,50 +1,34 @@
 #!/usr/bin/env bash
+# Produces an UNSIGNED candidate only. Signing with matching App Group capabilities
+# for both targets and a device test are required before claiming keyboard sync works.
 set -euo pipefail
-
-# Build an unsigned ARM64 iOS .ipa (containing Virastar.app + VirastarKeyboard.appex)
-# ready for sideloading via AltStore, SideStore, Sideloadly, ESign, or TrollStore.
-#
-# Usage:
-#   ./scripts/build-ios-ipa.sh [output_ipa_path]
-# Default output: /tmp/virastar.ipa
-
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-OUT_IPA="${1:-/tmp/virastar.ipa}"
-DERIVED_DIR="/tmp/virastar-ios-derived"
-STAGE_DIR="/tmp/virastar-ipa-stage"
-
-echo "==> 1/4 Building web static export..."
+VERSION=$(cd "$ROOT_DIR" && node -p "require('./package.json').version")
+OUT_IPA="${1:-$PWD/Virastar-$VERSION-unsigned.ipa}"
+OUT_IPA="$(cd "$(dirname "$OUT_IPA")" && pwd)/$(basename "$OUT_IPA")"
+[[ ! -e "$OUT_IPA" && ! -L "$OUT_IPA" && "$OUT_IPA" == *.ipa ]] || { echo "Choose a new .ipa file"; exit 1; }
+DERIVED_DIR=$(mktemp -d "${TMPDIR:-/tmp}/virastar-ios.XXXXXX")
+trap 'rm -rf -- "$DERIVED_DIR"' EXIT
 cd "$ROOT_DIR"
+npm run typecheck
+npm test
+python3 tests/test_harness.py
+python3 tests/mobile/test_native_contracts.py
+python3 tests/mobile/test_ios_packaging.py
+xcrun swiftc -parse-as-library native/ios/App/VirastarKeyboard/ReviewedSelection.swift tests/mobile/SelectionFixture.swift -o "$DERIVED_DIR/selection-fixture"
+"$DERIVED_DIR/selection-fixture"
+xcrun swiftc -parse-as-library native/ios/App/VirastarKeyboard/OfflinePersianNormalizer.swift tests/mobile/OfflineFixture.swift -o "$DERIVED_DIR/offline-fixture"
+"$DERIVED_DIR/offline-fixture"
 npm run build
-
-echo "==> 2/4 Syncing web bundle into Capacitor iOS project..."
-cd "$ROOT_DIR/native"
-npx cap sync ios
-
-echo "==> 3/4 Compiling unsigned ARM64 iOS Release + VirastarKeyboard.appex..."
-cd "$ROOT_DIR/native/ios/App"
-xcodebuild \
-  -project App.xcodeproj \
-  -scheme App \
-  -configuration Release \
-  -sdk iphoneos \
-  -destination 'generic/platform=iOS' \
-  -derivedDataPath "$DERIVED_DIR" \
-  CODE_SIGNING_ALLOWED=NO \
-  CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY="" \
-  AD_HOC_CODE_SIGNING_ALLOWED=YES \
-  build
-
-APP_PATH="$DERIVED_DIR/Build/Products/Release-iphoneos/App.app"
-test -d "$APP_PATH"
-test -d "$APP_PATH/PlugIns/VirastarKeyboard.appex"
-
-echo "==> 4/4 Packaging $OUT_IPA..."
-rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR/Payload"
-cp -R "$APP_PATH" "$STAGE_DIR/Payload/Virastar.app"
-(cd "$STAGE_DIR" && zip -qry "$OUT_IPA" Payload)
-
-ls -lh "$OUT_IPA"
-echo "Done! Sideload $OUT_IPA with AltStore, SideStore, Sideloadly, or TrollStore."
+(cd native && ./node_modules/.bin/cap sync ios)
+python3 script/check_harness.py --require-native-assets ios
+xcodebuild -project native/ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos \
+  -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED_DIR" -onlyUsePackageVersionsFromResolvedFile \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+app="$DERIVED_DIR/Build/Products/Release-iphoneos/App.app"
+for bundle in "$app" "$app/PlugIns/VirastarKeyboard.appex"; do
+  exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")
+  lipo -verify_arch arm64 "$bundle/$exe"
+done
+python3 scripts/package-virastar-ios.py "$app" "$OUT_IPA" "$VERSION"
+printf 'Unsigned candidate: %s\n' "$OUT_IPA"

@@ -26,25 +26,19 @@ public class VirastarBridgePlugin extends Plugin {
     public void syncSettings(PluginCall call) {
         SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit();
-        String[] keys = new String[] {
-            "endpoint",
-            "backend",
-            "model",
-            "cloudflareAccountId",
-            "cloudflareApiToken",
-            "geminiApiKey",
-            "groqApiKey",
-            "activeMode",
-            "dictationEngine",
-            "dictationLanguage"
-        };
-        for (String key : keys) {
-            String val = call.getString(key);
-            if (val != null) {
-                editor.putString(key, val);
-            }
+        String backend=call.getString("backend","rules");
+        String[] keys={"endpoint","model","activeMode","dictationEngine","dictationLanguage"};
+        for(String k:keys) {String v=call.getString(k);if(v!=null)editor.putString(k,v);}
+        String[][] secrets={{"cloudflareAccountId","byo-cloudflare"},{"cloudflareApiToken","byo-cloudflare"},
+            {"geminiApiKey","direct-gemini"},{"groqApiKey","direct-groq"}};
+        try {
+            for(String[] pair:secrets) KeyboardSecrets.put(editor,pair[0],backend.equals(pair[1])?call.getString(pair[0],""):"");
+            if(!editor.putString("backend",backend).commit()) throw new java.io.IOException("Settings write failed");
+        } catch(Exception e) {
+            SharedPreferences.Editor safe=prefs.edit().putString("backend","rules");
+            for(String[] pair:secrets)safe.remove(pair[0]).remove("sealed."+pair[0]);
+            safe.apply();call.reject("کلیدهای کیبورد ذخیره نشد.");return;
         }
-        editor.apply();
         call.resolve();
     }
 

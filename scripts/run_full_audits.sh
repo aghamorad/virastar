@@ -13,7 +13,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-VENV=/Users/Morad/.virastar-venv
+VENV=${VIRASTAR_VENV:-"$HOME/.virastar-venv"}
 ADAPTER="${1:?adapter dir required}"
 LABEL="${2:?label required}"
 BASE="${3:-mlx-community/gemma-3-4b-it-4bit}"
@@ -24,7 +24,7 @@ HARD=data/distill/hard_test.jsonl
 summary() {  # summary <report-path>
   local report="$1"
   local audit="${report%-report.txt}-audit.json"
-  /Users/Morad/.virastar-venv/bin/python - "$report" "$audit" <<'PY'
+  "$VENV/bin/python" - "$report" "$audit" <<'PY'
 import json, sys
 report, audit = sys.argv[1], sys.argv[2]
 try:

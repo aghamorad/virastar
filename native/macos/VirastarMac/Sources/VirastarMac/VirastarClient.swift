@@ -4,6 +4,7 @@ struct RewriteResult: Sendable {
     let text: String
     let isOnline: Bool
     let providerLabel: String
+    var usedLocalModel = false
 }
 
 enum VirastarClient {
@@ -14,11 +15,12 @@ enum VirastarClient {
         mode: WritingMode,
         offlineOnly: Bool,
         extraInstruction: String = "",
-        config: WritingPreferencesData = WritingPreferencesData()
+        config: WritingPreferencesData = WritingPreferencesData(),
+        normalize: @Sendable (String) -> String = PersianNormalizer.normalize,
+        send: DataTransport = PrivateTransport.send
     ) async -> RewriteResult {
-        let cleaned = PersianNormalizer.normalize(text)
-        if offlineOnly || config.backend == .offlineRules {
-            return RewriteResult(text: cleaned, isOnline: false, providerLabel: "قواعد فارسی")
+        if Task.isCancelled || offlineOnly || config.backend == .offlineRules {
+            return RewriteResult(text: normalize(text), isOnline: false, providerLabel: "قواعد فارسی")
         }
 
         let suffix = extraInstruction.isEmpty ? "" : "\n\(extraInstruction)"
@@ -27,28 +29,28 @@ enum VirastarClient {
         do {
             switch config.backend {
             case .offlineRules:
-                return RewriteResult(text: cleaned, isOnline: false, providerLabel: "قواعد فارسی")
+                return RewriteResult(text: normalize(text), isOnline: false, providerLabel: "قواعد فارسی")
 
             case .workersAI:
                 if let out = try await callWorker(
                     system: systemPrompt,
-                    user: cleaned,
+                    user: text,
                     model: config.cloudflareModel,
                     cfAccountID: nil,
-                    cfToken: nil
+                    cfToken: nil, send: send
                 ) {
-                    return RewriteResult(text: out, isOnline: true, providerLabel: "کلودفلر")
+                    return RewriteResult(text: out, isOnline: true, providerLabel: "سرویس ابری ویراستار")
                 }
 
             case .byoCloudflare:
                 let acc = config.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
                 let tok = config.cloudflareAPIToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let out = try await callWorker(
+                if acc.range(of: #"^[A-Fa-f0-9]{32}$"#, options: .regularExpression) != nil, !tok.isEmpty, let out = try await callWorker(
                     system: systemPrompt,
-                    user: cleaned,
+                    user: text,
                     model: config.cloudflareModel,
-                    cfAccountID: acc.isEmpty ? nil : acc,
-                    cfToken: tok.isEmpty ? nil : tok
+                    cfAccountID: acc,
+                    cfToken: tok, send: send
                 ) {
                     return RewriteResult(text: out, isOnline: true, providerLabel: "کلودفلر شخصی")
                 }
@@ -56,7 +58,7 @@ enum VirastarClient {
             case .directGemini:
                 let key = config.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !key.isEmpty,
-                   let out = try await callGemini(system: systemPrompt, user: cleaned, apiKey: key, model: config.geminiModel) {
+                   let out = try await callGemini(system: systemPrompt, user: text, apiKey: key, model: config.geminiModel, send: send) {
                     return RewriteResult(text: out, isOnline: true, providerLabel: "Gemini")
                 }
 
@@ -68,26 +70,33 @@ enum VirastarClient {
                     apiKey: key,
                     model: config.groqModel,
                     system: systemPrompt,
-                    user: cleaned
+                    user: text, send: send
                    ) {
                     return RewriteResult(text: out, isOnline: true, providerLabel: "Groq")
                 }
 
             case .localOpenAI:
-                if let out = try await callOpenAICompat(
+                if Self.isLoopbackEndpoint(config.localEndpoint), let out = try await callOpenAICompat(
                     endpoint: config.localEndpoint,
                     apiKey: nil,
                     model: config.localModel,
                     system: systemPrompt,
-                    user: cleaned
+                    user: text, send: send
                 ) {
-                    return RewriteResult(text: out, isOnline: true, providerLabel: "مدل محلی (\(config.localModel))")
+                    return RewriteResult(text: out, isOnline: false, providerLabel: "مدل محلی (\(config.localModel))", usedLocalModel: true)
                 }
             }
         } catch {
             // Fall back cleanly to deterministic Persian normalization when unreachable.
         }
-        return RewriteResult(text: cleaned, isOnline: false, providerLabel: "آفلاین (قواعد فارسی)")
+        return RewriteResult(text: normalize(text), isOnline: false, providerLabel: "آفلاین (قواعد فارسی)")
+    }
+
+    static func isLoopbackEndpoint(_ string: String) -> Bool {
+        guard let u = URLComponents(string: string), ["http", "https"].contains(u.scheme?.lowercased() ?? ""),
+              ["localhost","127.0.0.1","[::1]","::1"].contains(u.host?.lowercased() ?? ""),
+              u.user == nil, u.password == nil, u.query == nil, u.fragment == nil else { return false }
+        return true
     }
 
     static func testConnection(config: WritingPreferencesData) async -> (ok: Bool, message: String) {
@@ -106,7 +115,7 @@ enum VirastarClient {
         )
         let res = await rewrite(text: "سلام حال شما چطوره؟", mode: mode, offlineOnly: false, config: config)
         let ms = Int(Date().timeIntervalSince(start) * 1000)
-        if res.isOnline {
+        if res.isOnline || res.usedLocalModel {
             return (true, "اتصال موفق (\(res.providerLabel)) — \(ms) میلی‌ثانیه")
         }
         return (false, "اتصال برقرار نشد. کلید API یا آدرس سرور را بررسی کنید.")
@@ -117,7 +126,7 @@ enum VirastarClient {
         user: String,
         model: String,
         cfAccountID: String?,
-        cfToken: String?
+        cfToken: String?, send: DataTransport
     ) async throws -> String? {
         let payload: [String: Any] = [
             "model": model,
@@ -127,16 +136,21 @@ enum VirastarClient {
                 ["role": "user", "content": user],
             ],
         ]
-        var req = URLRequest(url: workerEndpoint)
+        let url: URL
+        if let acc = cfAccountID {
+            guard model.range(of: #"^@cf/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil,
+                  let direct = URL(string: "https://api.cloudflare.com/client/v4/accounts/\(acc)/ai/run/\(model)") else { return nil }
+            url = direct
+        } else { url = workerEndpoint }
+        var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let acc = cfAccountID, let tok = cfToken {
-            req.setValue(acc, forHTTPHeaderField: "X-CF-Account-Id")
-            req.setValue(tok, forHTTPHeaderField: "X-CF-Api-Token")
+        if let tok = cfToken {
+            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await send(req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             return nil
         }
@@ -147,10 +161,10 @@ enum VirastarClient {
         system: String,
         user: String,
         apiKey: String,
-        model: String
+        model: String, send: DataTransport
     ) async throws -> String? {
         let safeModel = model.isEmpty ? "gemini-2.5-flash" : model
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(safeModel):generateContent?key=\(apiKey)") else {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(safeModel):generateContent") else {
             return nil
         }
         let payload: [String: Any] = [
@@ -162,8 +176,9 @@ enum VirastarClient {
         req.httpMethod = "POST"
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await send(req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let candidates = obj["candidates"] as? [[String: Any]],
@@ -181,7 +196,7 @@ enum VirastarClient {
         apiKey: String?,
         model: String,
         system: String,
-        user: String
+        user: String, send: DataTransport
     ) async throws -> String? {
         var ep = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         while ep.hasSuffix("/") { ep.removeLast() }
@@ -205,7 +220,7 @@ enum VirastarClient {
             req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await send(req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             return nil
         }
@@ -224,6 +239,9 @@ enum VirastarClient {
     private static func extractText(from data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
+        }
+        if let result = obj["result"] as? [String:Any], let txt = result["response"] as? String {
+            let clean = stripThinking(txt); return clean.isEmpty ? nil : clean
         }
         if let text = obj["text"] as? String {
             let clean = stripThinking(text)

@@ -4,3 +4,10 @@ compatibility_date = "2025-06-01"
 
 [ai]
 binding = "AI"
+
+# Public, zero-setup relay: one quota for editing and audio combined.
+# Cloudflare rate limits are per location; this is not a global spending cap.
+[[ratelimits]]
+name = "REQUEST_LIMIT"
+namespace_id = "1001"
+simple = { limit = 12, period = 60 }

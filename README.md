@@ -101,3 +101,9 @@ The visual identity is built from the graphic tradition of Ikko Tanaka, Paul Ran
 ## Privacy
 
 The online model runs through a Cloudflare Worker in front of Google Gemini, so the text you're editing travels there to be edited — no account, nothing to configure. If you want nothing to leave your device, choose a local model or the rules-only mode in تنظیمات; then the editing happens entirely on your own machine.
+
+## License and source previews
+
+Morad Moazami’s original Virastar code is available under the [MIT License](LICENSE). See [third-party notices and scope](THIRD_PARTY_NOTICES.md) for bundled fonts, build tooling, platform templates and artwork.
+
+Tags beginning with `source-` are developer previews of source code, not installer updates. No APK, IPA, macOS app or Chrome package is distributed with a source preview. A preview is not a Pages or Worker deployment. Use the current stable release for the previously published installer.

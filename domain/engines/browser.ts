@@ -131,11 +131,11 @@ function overallProgress(): number {
   return total === 0 ? 0 : Math.min(99, Math.round((loaded / total) * 100))
 }
 
-async function ensureLoaded(modelId: LocalModelId): Promise<TextGenerator> {
+async function ensureLoaded(modelId: LocalModelId, allowDownload = false): Promise<TextGenerator> {
   if (pipelinePromise && pipelineModelId === modelId) return pipelinePromise
   pipelineModelId = modelId
   fileProgress.clear()
-  pipelinePromise = loadModel(modelId).catch((error) => {
+  pipelinePromise = loadModel(modelId, allowDownload).catch((error) => {
     pipelinePromise = null
     pipelineModelId = null
     throw error
@@ -143,10 +143,10 @@ async function ensureLoaded(modelId: LocalModelId): Promise<TextGenerator> {
   return pipelinePromise
 }
 
-async function loadModel(modelId: LocalModelId): Promise<TextGenerator> {
+async function loadModel(modelId: LocalModelId, allowDownload: boolean): Promise<TextGenerator> {
   const spec = LOCAL_MODELS[modelId]
   const transformers = await import('@huggingface/transformers')
-  transformers.env.allowLocalModels = false
+  transformers.env.allowLocalModels = true
   transformers.env.useBrowserCache = true
 
   const progressCallback = (info: ProgressInfo) => {
@@ -167,6 +167,7 @@ async function loadModel(modelId: LocalModelId): Promise<TextGenerator> {
   for (const device of ['webgpu', 'wasm'] as const) {
     try {
       const generator = (await transformers.pipeline('text-generation', spec.id, {
+        local_files_only: !allowDownload,
         dtype: spec.dtype,
         device,
         progress_callback: progressCallback,
@@ -200,14 +201,14 @@ export function wasModelInstalled(modelId: LocalModelId): boolean {
 
 export function restoreModel(modelId: LocalModelId): void {
   if (status.state !== 'idle' || !wasModelInstalled(modelId)) return
-  void ensureLoaded(modelId)
+  void ensureLoaded(modelId).catch(() => { /* status reports failure */ })
 }
 
 export async function downloadModel(modelId: LocalModelId): Promise<void> {
   if (status.state === 'downloading') return
   setStatus({ state: 'downloading', progress: 0, modelId })
   try {
-    await ensureLoaded(modelId)
+    await ensureLoaded(modelId, true)
   } catch {
     // status already carries the error
   }
@@ -278,7 +279,7 @@ export async function editWithModel(
       ],
       opts,
     )
-    return cleanOutput(stripThinkBlocks(raw))
+    return cleanOutput(stripThinkBlocks(raw), input)
   }
 
   const first = await produce(system, userContent, sampling)

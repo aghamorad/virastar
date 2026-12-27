@@ -23,23 +23,21 @@ public class VirastarBridge: CAPPlugin, CAPBridgedPlugin {
 
     @objc public func syncSettings(_ call: CAPPluginCall) {
         let defaults = sharedDefaults()
-        let keys = [
-            "endpoint",
-            "backend",
-            "model",
-            "cloudflareAccountId",
-            "cloudflareApiToken",
-            "geminiApiKey",
-            "groqApiKey",
-            "activeMode",
-            "dictationEngine",
-            "dictationLanguage"
-        ]
-        for key in keys {
-            if let value = call.getString(key) {
-                defaults.set(value, forKey: "virastar_\(key)")
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:suiteName) != nil else {
+            call.reject("گروه مشترک برنامه و کیبورد در این نصب فعال نیست.");return
+        }
+        let backend=call.getString("backend") ?? "rules"
+        let keys=["endpoint","model","activeMode","dictationEngine","dictationLanguage"]
+        defaults.set("rules",forKey:"virastar_backend")  // fail closed during migration
+        for key in keys {if let val=call.getString(key){defaults.set(val,forKey:"virastar_\(key)")}}
+        for (key,owner) in [("cloudflareAccountId","byo-cloudflare"),("cloudflareApiToken","byo-cloudflare"),
+                            ("geminiApiKey","direct-gemini"),("groqApiKey","direct-groq")] {
+            defaults.removeObject(forKey:"virastar_\(key)")
+            guard KeyboardSecrets.set(key,backend == owner ? call.getString(key) ?? "" : "") else {
+                call.reject("کلیدهای کیبورد ذخیره نشد.");return
             }
         }
+        defaults.set(backend,forKey:"virastar_backend")
         defaults.synchronize()
         call.resolve()
     }

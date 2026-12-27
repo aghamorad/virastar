@@ -42,13 +42,21 @@ struct ContentView: View {
     @State private var showStash = false
     @State private var draftText = ""
     @State private var sourceSnapshot = ""
-    @State private var outputText = ""
     @State private var outputView: String = "diff"
     @State private var lastWasOnline = false
-    @State private var hasResult = false
-    @State private var isWorking = false
+    @State private var resultModeID: String?
+    @State private var rejected: Set<Int> = []
+    @State private var originLabel = ""
+    @State private var storedHunks: [DiffHunk] = []
+    @State private var pendingServiceText: String?
+    @State private var confirmClearHistory = false
+    @State private var cloudAction: CloudAction?
+    private enum CloudAction { case rewrite, compare }
+    private var hasResult: Bool { resultModeID == selectedModeID && sourceSnapshot.utf8.elementsEqual(draftText.utf8) }
+    private var reviewedText: String { DiffEngine.render(storedHunks, rejecting: rejected) }
+    @StateObject private var job = RewriteJob()
     @State private var isComparing = false
-    @State private var compareItems: [(mode: WritingMode, text: String)] = []
+    @State private var compareItems: [(mode: WritingMode, result: RewriteResult)] = []
     @State private var copied = false
     @State private var saved = false
 
@@ -63,7 +71,7 @@ struct ContentView: View {
 
     private var hunks: [DiffHunk] {
         guard hasResult else { return [] }
-        return DiffEngine.buildHunks(before: sourceSnapshot, after: outputText)
+        return storedHunks
     }
 
     var body: some View {
@@ -87,11 +95,29 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .virastarServiceText)) { note in
             if let incoming = note.object as? String, !incoming.isEmpty {
-                draftText = incoming
-                activeTab = .editor
-                Task { await runRewrite() }
+                job.cancel()
+                if draftText.isEmpty || draftText.utf8.elementsEqual(incoming.utf8) {
+                    draftText = incoming; activeTab = .editor
+                } else { pendingServiceText = incoming }
             }
         }
+        .confirmationDialog("متن تازه جایگزین پیش‌نویس شود؟", isPresented: Binding(get: { pendingServiceText != nil }, set: { if !$0 { pendingServiceText = nil } }), presenting: pendingServiceText) { incoming in
+            Button("جایگزینی پیش‌نویس") { draftText = incoming; activeTab = .editor; pendingServiceText = nil }
+            Button("لغو", role: .cancel) { pendingServiceText = nil }
+        }
+        .alert("متن به سرویس آنلاین فرستاده شود؟", isPresented: Binding(get: { cloudAction != nil }, set: { if !$0 { cloudAction = nil } }), presenting: cloudAction) { action in
+            Button("لغو", role: .cancel) { cloudAction = nil }
+            Button("ارسال متن") { startJob(action); cloudAction = nil }
+        } message: { _ in Text("سرویس: " + prefs.data.backend.shortLabel + ". پیش‌نویس و دستورهای ویرایش ارسال می‌شوند.") }
+        .onChange(of: draftText) { _,_ in job.cancel(); compareItems = [] }
+        .onChange(of: selectedModeID) { _,_ in job.cancel(); compareItems = [] }
+        .onChange(of: prefs.data) { _,_ in job.cancel(); compareItems = [] }
+        .confirmationDialog("همهٔ نوشته‌های ذخیره‌شده پاک شوند؟", isPresented: $confirmClearHistory) {
+            Button("پاک کردن همه", role: .destructive) { history.clearAll() }
+            Button("لغو", role: .cancel) {}
+        }
+        .onChange(of: activeTab) { _,_ in job.cancel() }
+        .onDisappear { job.cancel(); dictation.stop() }
         .onReceive(NotificationCenter.default.publisher(for: .virastarToggleSidebar)) { _ in
             if reduceMotion {
                 sidebarHidden.toggle()
@@ -222,19 +248,19 @@ struct ContentView: View {
     // MARK: - Floating Workspace Glass Sheet (26pt continuous radius)
     private var workspaceSheet: some View {
         VStack(spacing: 0) {
+            if let warning = prefs.persistenceWarning ?? history.warning ?? stash.warning { Text(warning).font(.caption).foregroundStyle(.secondary) }
             if let info = updater.available, !updater.dismissed {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.down.circle.fill")
                         .foregroundStyle(NeyshaburPalette.accent(colorScheme))
-                    Text(updater.statusMessage ?? "نسخهٔ جدید ویراستار (\(info.version)) آمادهٔ نصب است.")
+                    Text(updater.statusMessage ?? "نسخهٔ جدید ویراستار (\(info.version)) منتشر شده است.")
                         .font(.caption.weight(.semibold))
                     Spacer()
-                    Button(updater.isInstalling ? "در حال نصب…" : "به‌روزرسانی و نصب") {
-                        Task { await updater.installAvailableUpdate() }
+                    Button("صفحهٔ رسمی نسخه") {
+                        updater.openOfficialRelease()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .disabled(updater.isInstalling)
                     Button("بعداً") {
                         updater.dismissed = true
                     }
@@ -335,12 +361,12 @@ struct ContentView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    Task { await runRewrite() }
+                    if job.busy { job.cancel() } else { requestJob(.rewrite) }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "wand.and.stars")
                             .font(.system(size: 12.5, weight: .bold))
-                        Text(isWorking ? "در حال ویرایش…" : "ویرایش")
+                        Text(job.busy ? "لغو درخواست" : "ویرایش")
                             .font(.system(size: 13, weight: .bold))
                     }
                     .padding(.horizontal, 18)
@@ -349,8 +375,9 @@ struct ContentView: View {
                     .background(NeyshaburPalette.accent(colorScheme), in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("virastar.rewrite")
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(isWorking || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!job.busy && draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if showTuning {
@@ -403,15 +430,13 @@ struct ContentView: View {
                                 Text(item.mode.label)
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(NeyshaburPalette.accent(colorScheme))
-                                Text(item.text)
+                                Text(item.result.text)
                                     .font(.caption)
                                     .lineLimit(3)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Button("انتخاب") {
                                     selectedModeID = item.mode.id
-                                    outputText = item.text
-                                    hasResult = true
-                                    outputView = "diff"
+                                    showResult(item.result, from: draftText, mode: item.mode)
                                 }
                                 .buttonStyle(.plain)
                                 .font(.caption2.weight(.bold))
@@ -569,8 +594,15 @@ struct ContentView: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
+                    ForEach(hunks.filter(\.isChange)) { h in
+                        Button {
+                            if !rejected.insert(h.id).inserted { rejected.remove(h.id) }
+                        } label: {
+                            Label((rejected.contains(h.id) ? "اعمال تغییر: " : "برگرداندن تغییر: ") + String((h.after.isEmpty ? h.before : h.after).prefix(32)), systemImage: rejected.contains(h.id) ? "plus.circle" : "arrow.uturn.backward")
+                        }.buttonStyle(.borderless)
+                    }
                 } else {
-                    Text(outputText)
+                    Text(reviewedText)
                         .font(VirastarFont.regular(15.5 * uiScale))
                         .lineSpacing(6 * uiScale)
                         .textSelection(.enabled)
@@ -584,7 +616,7 @@ struct ContentView: View {
             HStack(spacing: 12) {
                 Button {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(outputText, forType: .string)
+                    NSPasteboard.general.setString(reviewedText, forType: .string)
                     copied = true
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
@@ -598,8 +630,7 @@ struct ContentView: View {
                 .disabled(!hasResult)
 
                 Button {
-                    history.save(mode: activeMode, input: sourceSnapshot, output: outputText, isOnline: lastWasOnline)
-                    saved = true
+                    saved = history.save(mode: activeMode, input: sourceSnapshot, output: reviewedText, isOnline: lastWasOnline)
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
                         saved = false
@@ -609,30 +640,31 @@ struct ContentView: View {
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut("s", modifiers: .command)
+                .accessibilityIdentifier("virastar.save")
                 .disabled(!hasResult)
 
                 Button("جایگزینی") {
-                    draftText = outputText
-                    outputText = ""
-                    hasResult = false
+                    draftText = reviewedText
+                    resultModeID = nil
                 }
                 .buttonStyle(.plain)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .disabled(!hasResult)
 
-                Button(isComparing ? "مقایسه…" : "۳ لحن") {
-                    Task { await runCompareThree() }
+                Button(job.busy && isComparing ? "مقایسه…" : "۳ لحن") {
+                    requestJob(.compare)
                 }
                 .buttonStyle(.plain)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(NeyshaburPalette.accent(colorScheme))
-                .disabled(isComparing || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(job.busy || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Spacer()
 
                 if hasResult {
-                    Text(lastWasOnline ? "ابری" : "آفلاین")
+                    Text(originLabel)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -650,7 +682,7 @@ struct ContentView: View {
     private func buildAttributedDiff() -> AttributedString {
         var result = AttributedString()
         for hunk in hunks {
-            if !hunk.isChange {
+            if !hunk.isChange || rejected.contains(hunk.id) {
                 result.append(AttributedString(hunk.before))
             } else {
                 if !hunk.before.isEmpty {
@@ -682,7 +714,7 @@ struct ContentView: View {
                 Spacer()
                 if !history.items.isEmpty {
                     Button("پاک کردن همه") {
-                        history.clearAll()
+                        confirmClearHistory = true
                     }
                     .buttonStyle(.plain)
                     .font(.caption.weight(.semibold))
@@ -714,6 +746,7 @@ struct ContentView: View {
                                     Spacer()
                                     Button("باز کردن") {
                                         draftText = entry.input
+                                        sourceSnapshot = entry.input; resultModeID = entry.modeID; rejected = []; lastWasOnline = entry.isOnline; originLabel = "از نوشته‌های ذخیره‌شده"; storedHunks = DiffEngine.buildHunks(before: entry.input, after: entry.output)
                                         selectedModeID = entry.modeID
                                         activeTab = .editor
                                     }
@@ -861,6 +894,7 @@ struct ContentView: View {
                     Text("تنظیمات")
                         .font(VirastarFont.extrabold(22))
                     Spacer()
+                    if let status = updater.statusMessage { Text(status).font(.caption) }
                     Button {
                         Task { await updater.checkQuietly() }
                     } label: {
@@ -1205,7 +1239,7 @@ struct ContentView: View {
             }
 
             VStack(spacing: 10) {
-                onboardingRow(icon: "cloud", title: "آمادهٔ کار با یک کلیک", detail: "سرویس ابری هوشمند به‌صورت پیش‌فرض فعال است؛ نیازی به حساب یا کلید نیست.")
+                onboardingRow(icon: "cloud", title: "ویرایش خصوصی روی مک", detail: "حالت آفلاین متن را نمی‌فرستد. اگر سرویس ابری را انتخاب کنید، متن هر درخواست به سرویس آنلاین فرستاده می‌شود.")
                 onboardingRow(icon: "cpu", title: "انتخاب مدل و کلید شخصی", detail: "هر زمان خواستید در تنظیمات به Gemini، Groq، کلودفلر شخصی یا مدل محلی (IbnSina 3B) وصل شوید.")
                 onboardingRow(icon: "doc.on.clipboard", title: "میانبر ⌃⌥V و کلیپ‌بورد ذخیره‌شده", detail: "با ⌃⌥V از هر برنامهٔ مک برگردید و متن‌های پرکاربرد را در کلیپ‌بورد نگه دارید.")
             }
@@ -1216,7 +1250,7 @@ struct ContentView: View {
                     offlineOnly = false
                     onboardingDone = true
                 } label: {
-                    Text("شروع فوری")
+                    Text("ارسال به سرویس ابری")
                         .font(.system(size: 13.5, weight: .bold))
                         .padding(.horizontal, 22)
                         .frame(height: 36)
@@ -1305,46 +1339,45 @@ struct ContentView: View {
         }
     }
 
-    private func runRewrite() async {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isWorking = true
-        sourceSnapshot = trimmed
-        defer { isWorking = false }
-        let res = await VirastarClient.rewrite(
-            text: trimmed,
-            mode: activeMode,
-            offlineOnly: offlineOnly,
-            extraInstruction: prefs.constraintSuffix(),
-            config: prefs.data
-        )
-        outputText = res.text
-        lastWasOnline = res.isOnline
-        hasResult = true
-        outputView = "diff"
+    private func requestJob(_ action: CloudAction) {
+        if prefs.data.backend.sendsOffDevice && !offlineOnly { cloudAction = action } else { startJob(action) }
+    }
+    private func startJob(_ action: CloudAction) {
+        switch action {
+        case .rewrite: isComparing = false; job.start { id in await runRewrite(id) }
+        case .compare: isComparing = true; job.start { id in await runCompareThree(id) }
+        }
     }
 
-    private func runCompareThree() async {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isComparing = true
-        defer { isComparing = false }
-        let targets = ["rasmi", "edari", "khodmani", "adabi"]
-            .filter { $0 != selectedModeID }
-            .prefix(3)
-            .compactMap { id in modes.first(where: { $0.id == id }) }
-        var collected: [(mode: WritingMode, text: String)] = []
-        let suffix = prefs.constraintSuffix()
+    private func showResult(_ res: RewriteResult, from source: String, mode: WritingMode) {
+        sourceSnapshot = source; resultModeID = mode.id
+        storedHunks = DiffEngine.buildHunks(before: source, after: res.text)
+        rejected = []; lastWasOnline = res.isOnline; originLabel = res.providerLabel; outputView = "diff"
+    }
+
+    private func runRewrite(_ id: UUID) async {
+        let source = draftText, mode = activeMode, config = prefs.data
+        guard job.accepts(id, source: source, currentText: draftText),
+              !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        resultModeID = nil; compareItems = []
+        let res = await VirastarClient.rewrite(text: source, mode: mode, offlineOnly: offlineOnly,
+            extraInstruction: prefs.constraintSuffix(), config: config)
+        guard job.accepts(id, source: source, currentText: draftText), selectedModeID == mode.id, config == prefs.data else { return }
+        showResult(res, from: source, mode: mode)
+    }
+
+    private func runCompareThree(_ id: UUID) async {
+        let source = draftText, modeID = selectedModeID, config = prefs.data
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let targets = ["rasmi", "edari", "khodmani", "adabi"].filter { $0 != modeID }.prefix(3).compactMap { id in modes.first(where: { $0.id == id }) }
+        var collected: [(mode: WritingMode, result: RewriteResult)] = []
+        let suffix = prefs.constraintSuffix(), offline = offlineOnly
         for m in targets {
-            let r = await VirastarClient.rewrite(
-                text: trimmed,
-                mode: m,
-                offlineOnly: offlineOnly,
-                extraInstruction: suffix,
-                config: prefs.data
-            )
-            collected.append((m, r.text))
+            guard job.accepts(id, source: source, currentText: draftText), config == prefs.data, modeID == selectedModeID else { return }
+            let r = await VirastarClient.rewrite(text: source, mode: m, offlineOnly: offline, extraInstruction: suffix, config: config)
+            collected.append((m,r))
         }
+        guard job.accepts(id, source: source, currentText: draftText), config == prefs.data, modeID == selectedModeID else { return }
         compareItems = collected
     }
 

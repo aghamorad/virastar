@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VENV=/Users/Morad/.virastar-venv
+VENV=${VIRASTAR_VENV:-"$HOME/.virastar-venv"}
 BASE=mlx-community/gemma-3-4b-it-4bit
 DATA=data/distill/v4cur6
 ADAPTERS="$DATA/scratch-adapters"

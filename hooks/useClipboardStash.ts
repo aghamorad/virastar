@@ -41,10 +41,11 @@ export function useClipboardStash() {
     setItems(readStash())
     const sync = () => setItems(readStash())
     window.addEventListener('virastar-stash-change', sync)
-    window.addEventListener('storage', sync)
+    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key === KEY) sync() }
+    window.addEventListener('storage', onStorage)
     return () => {
       window.removeEventListener('virastar-stash-change', sync)
-      window.removeEventListener('storage', sync)
+      window.removeEventListener('storage', onStorage)
     }
   }, [])
 

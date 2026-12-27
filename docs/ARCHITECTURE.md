@@ -32,13 +32,15 @@ The deterministic foundation, honest about what rules can do:
 
 `domain/engines/offline.ts` — `editOffline(input, mode)` runs a fixed pipeline: normalize → نیمفاصله → register lexicon → colloquial-interjection cleanup (formal registers) → sentence connectors (weaved sparingly, only into declarative sentences of a few words) → opener/closer wrappers → punctuation. It returns the output, a diff count, and Persian notes explaining what moved.
 
-`domain/engines/online.ts` — `editOnline(input, mode, opts)` posts the mode's `instruction` plus the text to an OpenAI-compatible `chat/completions` endpoint and returns the model's text. The default settings point at `http://localhost:11434/v1/chat/completions` with `gemma2:9b` — real rewriting that never leaves the device.
+**A fresh web install defaults to hosted Cloudflare, not local Ollama.** For private work choose «فقط قواعد» or an installed on-device model. An unavailable model falls back to on-device rules and reports why; it does not switch your text to hosted inference. Changing register is separate from changing provider. Correction mode keeps the author's register rather than replacing colloquial words just because they are colloquial.
 
-`domain/engine.ts` — `runEdit(input, modeId, settings)` dispatches: online by default (local Ollama), catching failures and falling back to offline with an honest note; offline when the engine is set to offline or the endpoint is empty.
+For a local Mac server, choose «سرور محلی مک» and enter the actual machine’s loopback or private LAN address (on a phone, localhost means the phone). A bare host, `/v1`, or a complete `/v1/chat/completions` is accepted. A personal Worker needs its own configured endpoint; direct Gemini/Groq and personal Cloudflare need their own credentials. Missing settings do not grant permission to upload a draft elsewhere. Worker SSE must explicitly finish; closing midstream is not a successful edit.
+
+`runEdit(input, modeId, settings, onPartial?, signal?)` dispatches one selected route. Abort or supersede requests when editing, switching source or leaving the view. A cancelled call must not generate a fallback or commit a partial. Existing local text/model caches are not removed when the web app refreshes.
 
 ## Writing modes (`domain/modes.ts`)
 
-Eleven `WritingMode`s in two groups (ابزار اصلی / بازی با زبان). Each mode declares:
+Thirteen `WritingMode`s in two groups (ابزار اصلی / بازی با زبان). Each mode declares:
 
 - `register` — which lexicon the offline engine applies.
 - `connectors` — words woven between later sentences (`weaveConnectors`), word-boundary anchored so a `و`-initial sentence isn't mistaken for already-connected.
